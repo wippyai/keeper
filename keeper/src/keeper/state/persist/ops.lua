@@ -18,7 +18,15 @@ state_ops.COMMAND = {
 
 local handlers = {}
 
-handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd)
+local function source_key(source_id, branch)
+    return source_id .. "\0" .. branch
+end
+
+local function edge_key(target_id, edge_type)
+    return target_id .. "\0" .. edge_type
+end
+
+handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
     local p = cmd.payload
     if not p.id or not p.kind or not p.definition then
         return nil, "Missing required fields: id, kind, definition"
@@ -48,10 +56,17 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd)
         return nil, "Entry insert failed: " .. err
     end
 
-    tx:execute([[
+    local _, edge_reset_err = tx:execute([[
         DELETE FROM keeper_overlay_edges
         WHERE source_id = ? AND branch = ?
     ]], {p.id, branch})
+    if edge_reset_err then
+        return nil, "Entry edge reset failed: " .. edge_reset_err
+    end
+
+    if execution then
+        execution.reset_edges[source_key(p.id, branch)] = {}
+    end
 
     tx:execute([[
         DELETE FROM keeper_overlay_chunks
@@ -190,7 +205,7 @@ handlers[state_ops.COMMAND.DELETE_ENTRY] = function(tx, cmd)
     }
 end
 
-handlers[state_ops.COMMAND.SET_EDGE] = function(tx, cmd)
+handlers[state_ops.COMMAND.SET_EDGE] = function(tx, cmd, execution)
     local p = cmd.payload
     if not p.source_id or not p.target_id or not p.edge_type then
         return nil, "Missing required fields: source_id, target_id, edge_type"
@@ -221,8 +236,12 @@ handlers[state_ops.COMMAND.SET_EDGE] = function(tx, cmd)
         metadata_json = p.metadata
     end
 
+    local reset_edges = execution and execution.reset_edges[source_key(p.source_id, branch)]
+    local reset_edge_key = edge_key(p.target_id, p.edge_type)
+    local known_absent = reset_edges and not reset_edges[reset_edge_key]
+
     local changes_made = true
-    if not p.known_absent then
+    if not known_absent then
         local check_result, check_err = tx:query([[
             SELECT metadata FROM keeper_overlay_edges
             WHERE source_id = ? AND target_id = ? AND branch = ? AND edge_type = ?
@@ -250,6 +269,10 @@ handlers[state_ops.COMMAND.SET_EDGE] = function(tx, cmd)
 
     if err then
         return nil, "Edge insert failed: " .. err
+    end
+
+    if known_absent then
+        reset_edges[reset_edge_key] = true
     end
 
     return {
@@ -362,6 +385,11 @@ function state_ops.execute(tx, commands)
 
     local results = {}
     local changes_made = false
+    -- This state is transaction-local. SET_ENTRY records its successful edge
+    -- reset here; SET_EDGE may skip a lookup only while that reset and the
+    -- edge write are in the same transaction. It is never supplied by a
+    -- caller payload.
+    local execution = { reset_edges = {} }
 
     for i, cmd in ipairs(commands) do
         if not cmd.type then
@@ -373,7 +401,7 @@ function state_ops.execute(tx, commands)
             return nil, consts.ERRORS.UNKNOWN_COMMAND_TYPE .. ": " .. cmd.type
         end
 
-        local result, err = handler(tx, cmd)
+        local result, err = handler(tx, cmd, execution)
         if err then
             return nil, "Command " .. i .. " failed: " .. err
         end

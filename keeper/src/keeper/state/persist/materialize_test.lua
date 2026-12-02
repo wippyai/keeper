@@ -242,15 +242,6 @@ local function define_tests()
                 test.eq(cmds[1].payload.target_id, "c:d")
                 test.eq(cmds[1].payload.edge_type, "imports")
                 test.eq(cmds[1].payload.branch, "main")
-                test.is_false(cmds[1].payload.known_absent)
-            end)
-
-            it("marks reconciliation edges as known absent", function()
-                local cmds = materialize.edges_to_commands({{
-                    source_id = "a:b", target_id = "c:d", edge_type = "imports", metadata = {},
-                }}, "main", true)
-                test.eq(#cmds, 1)
-                test.is_true(cmds[1].payload.known_absent)
             end)
 
             it("skips edges with empty fields", function()
