@@ -189,7 +189,9 @@ local function reconcile()
                 stats.created = stats.created + 1
 
                 local edges = materialize.extract_edges(entry)
-                local edge_commands = materialize.edges_to_commands(edges, consts.BRANCH.MAIN)
+                -- The entry command precedes these commands and deletes all
+                -- existing outgoing edges, making every following edge absent.
+                local edge_commands = materialize.edges_to_commands(edges, consts.BRANCH.MAIN, true)
                 for _, edge_cmd in ipairs(edge_commands) do
                     table.insert(commands, edge_cmd)
                 end
@@ -204,7 +206,9 @@ local function reconcile()
                 stats.updated = stats.updated + 1
 
                 local edges = materialize.extract_edges(entry)
-                local edge_commands = materialize.edges_to_commands(edges, consts.BRANCH.MAIN)
+                -- Updated entries likewise clear their old outgoing edges in
+                -- the immediately preceding set command.
+                local edge_commands = materialize.edges_to_commands(edges, consts.BRANCH.MAIN, true)
                 for _, edge_cmd in ipairs(edge_commands) do
                     table.insert(commands, edge_cmd)
                 end
