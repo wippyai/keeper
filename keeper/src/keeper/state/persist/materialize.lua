@@ -419,7 +419,7 @@ function materialize.extract_edges(entry)
     return edges
 end
 
-function materialize.edges_to_commands(edges, branch, known_absent)
+function materialize.edges_to_commands(edges, branch)
     local commands = {}
 
     for _, edge in ipairs(edges) do
@@ -434,12 +434,6 @@ function materialize.edges_to_commands(edges, branch, known_absent)
                     edge_type = edge.edge_type,
                     metadata = edge.metadata,
                     branch = branch or consts.BRANCH.MAIN,
-                    -- A full reconciliation emits edges immediately after a
-                    -- set_entry command. That command removes every outgoing
-                    -- edge for the source, so another existence lookup is
-                    -- needless for that private command stream. Other callers
-                    -- retain the normal idempotent lookup.
-                    known_absent = known_absent == true,
                 }
             })
         end
