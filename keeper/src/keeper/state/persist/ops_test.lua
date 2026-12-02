@@ -412,35 +412,40 @@ local function define_tests()
                 test.eq(edges[1].metadata.label, "test")
             end)
 
-            it("skips the lookup only when the caller proves an edge is absent", function()
-                local queried = false
-                local executed = false
+            it("derives absent edges from a reset in the same transaction", function()
+                local query_count = 0
                 local tx = {
                     query = function()
-                        queried = true
-                        return nil, "lookup must not run"
+                        query_count = query_count + 1
+                        return {{ metadata = "{}" }}, nil
                     end,
-                    execute = function(_, statement, params)
-                        executed = true
-                        test.is_true(statement:find("INSERT OR REPLACE", 1, true) ~= nil)
-                        test.eq(params[1], "ops_test.ns:known_absent")
+                    execute = function()
                         return true, nil
                     end,
                 }
-                local result, err = state_ops.execute(tx, {{
+                local source_id = "ops_test.ns:reset_source"
+                local edge = {
                     type = state_ops.COMMAND.SET_EDGE,
                     payload = {
-                        source_id = "ops_test.ns:known_absent", target_id = "ops_test.ns:target",
-                        edge_type = "imports", branch = TEST_BRANCH, known_absent = true,
+                        source_id = source_id, target_id = "ops_test.ns:target",
+                        edge_type = "imports", branch = TEST_BRANCH,
                     },
-                }})
+                }
+                local result, err = state_ops.execute(tx, {
+                    make_set_entry_cmd(source_id, "function.lua", "definition", nil, TEST_BRANCH),
+                    edge,
+                    edge,
+                })
                 test.is_nil(err)
-                test.is_true(executed)
-                test.is_false(queried)
+                -- The first edge follows the successful reset. The duplicate
+                -- must still use the normal lookup and report unchanged.
+                test.eq(query_count, 1)
                 test.is_true(result.changes_made)
+                test.is_true(result.results[2].changes_made)
+                test.is_false(result.results[3].changes_made)
             end)
 
-            it("keeps the normal edge path idempotent", function()
+            it("does not trust a caller absence hint across transactions", function()
                 local queried = false
                 local tx = {
                     query = function()
@@ -451,11 +456,19 @@ local function define_tests()
                         return true, nil
                     end,
                 }
+                local source_id = "ops_test.ns:boundary_source"
+                local reset_result, reset_err = state_ops.execute({
+                    query = function() error("set_entry must not query") end,
+                    execute = function() return true, nil end,
+                }, { make_set_entry_cmd(source_id, "function.lua", "definition", nil, TEST_BRANCH) })
+                test.is_nil(reset_err)
+                test.not_nil(reset_result)
+
                 local result, err = state_ops.execute(tx, {{
                     type = state_ops.COMMAND.SET_EDGE,
                     payload = {
-                        source_id = "ops_test.ns:existing", target_id = "ops_test.ns:target",
-                        edge_type = "imports", branch = TEST_BRANCH,
+                        source_id = source_id, target_id = "ops_test.ns:target",
+                        edge_type = "imports", branch = TEST_BRANCH, known_absent = true,
                     },
                 }})
                 test.is_nil(err)
