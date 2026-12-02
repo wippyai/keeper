@@ -412,6 +412,57 @@ local function define_tests()
                 test.eq(edges[1].metadata.label, "test")
             end)
 
+            it("skips the lookup only when the caller proves an edge is absent", function()
+                local queried = false
+                local executed = false
+                local tx = {
+                    query = function()
+                        queried = true
+                        return nil, "lookup must not run"
+                    end,
+                    execute = function(_, statement, params)
+                        executed = true
+                        test.is_true(statement:find("INSERT OR REPLACE", 1, true) ~= nil)
+                        test.eq(params[1], "ops_test.ns:known_absent")
+                        return true, nil
+                    end,
+                }
+                local result, err = state_ops.execute(tx, {{
+                    type = state_ops.COMMAND.SET_EDGE,
+                    payload = {
+                        source_id = "ops_test.ns:known_absent", target_id = "ops_test.ns:target",
+                        edge_type = "imports", branch = TEST_BRANCH, known_absent = true,
+                    },
+                }})
+                test.is_nil(err)
+                test.is_true(executed)
+                test.is_false(queried)
+                test.is_true(result.changes_made)
+            end)
+
+            it("keeps the normal edge path idempotent", function()
+                local queried = false
+                local tx = {
+                    query = function()
+                        queried = true
+                        return {{ metadata = "{}" }}, nil
+                    end,
+                    execute = function()
+                        return true, nil
+                    end,
+                }
+                local result, err = state_ops.execute(tx, {{
+                    type = state_ops.COMMAND.SET_EDGE,
+                    payload = {
+                        source_id = "ops_test.ns:existing", target_id = "ops_test.ns:target",
+                        edge_type = "imports", branch = TEST_BRANCH,
+                    },
+                }})
+                test.is_nil(err)
+                test.is_true(queried)
+                test.is_false(result.changes_made)
+            end)
+
             it("rejects edge missing required fields", function()
                 local db = must_db()
                 local tx = must_tx(db)

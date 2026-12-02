@@ -221,15 +221,17 @@ handlers[state_ops.COMMAND.SET_EDGE] = function(tx, cmd)
         metadata_json = p.metadata
     end
 
-    local check_result, check_err = tx:query([[
-        SELECT metadata FROM keeper_overlay_edges
-        WHERE source_id = ? AND target_id = ? AND branch = ? AND edge_type = ?
-    ]], {p.source_id, p.target_id, branch, p.edge_type})
-
     local changes_made = true
-    if check_result and #check_result > 0 then
-        if check_result[1].metadata == metadata_json then
-            changes_made = false
+    if not p.known_absent then
+        local check_result, check_err = tx:query([[
+            SELECT metadata FROM keeper_overlay_edges
+            WHERE source_id = ? AND target_id = ? AND branch = ? AND edge_type = ?
+        ]], {p.source_id, p.target_id, branch, p.edge_type})
+
+        if check_result and #check_result > 0 then
+            if check_result[1].metadata == metadata_json then
+                changes_made = false
+            end
         end
     end
 
