@@ -108,6 +108,30 @@ entries:
         - app.hub_install:stub_endpoint_lock
         - app.hub_install:stub_endpoint_report
 
+  - name: denied_endpoint
+    kind: function.lua
+    meta:
+      comment: Install endpoint whose actor holds no policy, so it cannot start the worker.
+      router: app:api
+    source: file://stub_endpoint.lua
+    modules: [http]
+    imports:
+      install_request: keeper.hub.api:install_request
+    method: handler
+    security:
+      actor:
+        id: hub-install-denied
+      policies:
+        - app.hub_install:stub_endpoint_config
+
+  - name: denied_endpoint.route
+    kind: http.endpoint
+    meta:
+      router: app:api
+    method: POST
+    func: denied_endpoint
+    path: /keeper-test/hub/install-denied
+
   - name: stub_endpoint.route
     kind: http.endpoint
     meta:

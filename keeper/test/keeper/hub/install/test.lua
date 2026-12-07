@@ -160,6 +160,17 @@ local function define_tests()
             end
         end)
 
+        test.it("answers FORBIDDEN to a caller that may not start the install", function()
+            local res, client_err = http_client.post(api_test.endpoint("/api/keeper-test/hub/install-denied"), {
+                headers = { ["Content-Type"] = "application/json" },
+                body = "{}",
+                timeout = "5s",
+            })
+            test.is_nil(client_err)
+            test.eq(res.status_code, 403)
+            test.eq(json.decode(res.body).code, "FORBIDDEN")
+        end)
+
         test.it("runs a dry run alongside an install", function()
             local steps, topic = listen_steps()
             local _, client_err = post({ apply_for = "800ms" }, topic, "200ms")

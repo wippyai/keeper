@@ -7,7 +7,7 @@ local function handler()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
 
-    local actor = api_http.require_admin_actor(res)
+    local actor = api_http.require_actor(res)
     if not actor then return end
 
     local body, body_err = api_http.json_body(req)

@@ -101,9 +101,17 @@ capabilities are available. Existing single-component requests keep their shape.
 The HTTP and MCP install and uninstall actions check a policy for each
 component. The caller needs `hub.dependency.install` or
 `hub.dependency.uninstall` on the component, such as `kickside/crm`. Keeper
-administrators hold both actions on every component. A narrower principal gets
-a policy that names its components. A direct call to the Hub service from
-application code does not run this check.
+administrators hold these actions on every component through
+`keeper.hub.security:admin_dependencies`. Any other principal gets a policy
+that names its exact component ids, never `*`. A direct call to the Hub service
+from application code does not run this check.
+
+The HTTP install, uninstall and list handlers authorize with these actions and
+not with the administrator group. `GET /keeper/hub/dependencies` returns only
+the dependency and module rows on which the caller holds
+`hub.dependency.read`. The install runs in a worker under the caller's
+identity, so a principal that installs over HTTP also needs the install worker
+policies (`admin_install_process`, `admin_install_lock`, `admin_install_host`).
 
 `POST /keeper/hub/dependencies/install?wait_seconds=N` (1 to 3600) limits the
 wait for the install. An install that still runs at the limit answers 202 with

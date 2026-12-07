@@ -45,7 +45,6 @@ type HubService = {
     uuid: unknown,
     process: unknown,
     security: unknown,
-    authorize_components: boolean?,
     system: unknown,
     planner: unknown,
     ownership: unknown,
@@ -68,6 +67,7 @@ M.USER_HUB_PREFIX = "user."
 M.EVENT_TOPIC = "keeper.hub"
 M.ACTION_INSTALL = "hub.dependency.install"
 M.ACTION_UNINSTALL = "hub.dependency.uninstall"
+M.ACTION_READ = "hub.dependency.read"
 M.EVENTS = {
     INSTALL_STARTED = "hub.install.started",
     INSTALL_FINISHED = "hub.install.finished",
@@ -373,8 +373,8 @@ end
 
 -- External callers (HTTP, MCP) ask for the check with opts.authorize_components.
 -- The caller then needs a policy that allows the action on the component.
-function Service:authorize_component(action, component)
-    if not self.authorize_components then return nil end
+function Service:authorize_component(opts, action, component)
+    if not opts or opts.authorize_components ~= true then return nil end
     component = trim(component)
     if component ~= "" and self.security.can(action, component) == true then return nil end
     return err("FORBIDDEN", action .. " is not allowed for " .. (component ~= "" and component or "this dependency"),
@@ -709,7 +709,7 @@ function Service:current_registry_version()
     return version, nil
 end
 
-function Service:dependency_create_or_update_op(entry, create_only)
+function Service:dependency_create_or_update_op(entry, create_only, opts)
     if not self.registry or not self.registry.get then
         return nil, err("INTERNAL", "registry.get unavailable")
     end
@@ -718,7 +718,7 @@ function Service:dependency_create_or_update_op(entry, create_only)
             .. tostring(entry and entry.id))
     end
     local requested_component = trim(entry.data and entry.data.component)
-    local denied = self:authorize_component(M.ACTION_INSTALL, requested_component)
+    local denied = self:authorize_component(opts, M.ACTION_INSTALL, requested_component)
     if denied then return nil, denied end
     if requested_component ~= "" then
         local deps, deps_err = self:dependency_entries()
@@ -1065,7 +1065,7 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
 
     local changeset = {}
     for index, item in ipairs(prepared) do
-        local op, op_err = self:dependency_create_or_update_op(item.entry, create_only[item.entry.id])
+        local op, op_err = self:dependency_create_or_update_op(item.entry, create_only[item.entry.id], opts)
         if not op then return nil, batch_item_error(index, op_err) end
         table.insert(changeset, op)
     end
@@ -1685,7 +1685,6 @@ end
 function Service:install(args, opts)
     args = args or {}
     opts = opts or {}
-    self.authorize_components = opts.authorize_components == true
 
     if args.dependencies ~= nil then
         return self:install_batch(args, opts)
@@ -1701,7 +1700,7 @@ function Service:install(args, opts)
 
     local planned_changeset = {}
     for _, dependency in ipairs(prepared.entries) do
-        local op, op_err = self:dependency_create_or_update_op(dependency, prepared.create_only[dependency.id])
+        local op, op_err = self:dependency_create_or_update_op(dependency, prepared.create_only[dependency.id], opts)
         if not op then return nil, op_err end
         table.insert(planned_changeset, op)
     end
@@ -1884,13 +1883,13 @@ function Service:install_failure(ledger, payload, ctx, opts)
     return nil, failure_err
 end
 
-function Service:plan_uninstall(args)
+function Service:plan_uninstall(args, opts)
     args = args or {}
     local dep, dep_err = self:find_dependency(args)
     if not dep then return nil, dep_err end
 
     local summary = M.dependency_summary(dep)
-    local denied = self:authorize_component(M.ACTION_UNINSTALL, summary.component)
+    local denied = self:authorize_component(opts, M.ACTION_UNINSTALL, summary.component)
     if denied then return nil, denied end
 
     -- Resolve the remaining installed roots before any mutation. Besides
@@ -2124,9 +2123,8 @@ end
 function Service:uninstall(args, opts)
     args = args or {}
     opts = opts or {}
-    self.authorize_components = opts.authorize_components == true
 
-    local plan, plan_err = self:plan_uninstall(args)
+    local plan, plan_err = self:plan_uninstall(args, opts)
     if not plan then return nil, plan_err end
 
     local policy = args.migration_policy or "block"

@@ -38,6 +38,10 @@ function M.respond(res, raw_body, opts, worker_id, wait)
     local worker, spawn_err = process.spawn_monitored(
         worker_id or M.WORKER, keeper_config.process_host(), raw_body, opts)
     if not worker then
+        if errors.is(spawn_err, errors.PERMISSION_DENIED) then
+            api_http.write_service_error(res, { code = "FORBIDDEN", message = "Hub install is not allowed" })
+            return
+        end
         api_http.write_service_error(res, { code = "INTERNAL", message = "install worker: " .. tostring(spawn_err) })
         return
     end
