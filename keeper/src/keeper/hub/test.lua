@@ -2076,24 +2076,6 @@ local function define_tests()
                 test.eq(err_details(err).component, "wippy/foo")
             end)
 
-            it("lists only the dependency and module rows that the caller may read", function()
-                local out = api_http.filter_dependencies({
-                    dependencies = { { component = "kickside/crm" }, { component = "wippy/terminal" } },
-                    count = 2,
-                    modules = { { name = "kickside/crm" }, { name = "wippy/sql" }, { name = "wippy/terminal" } },
-                    module_count = 3,
-                }, function(component) return component == "kickside/crm" end)
-                test.eq(out.count, 1)
-                test.eq(out.dependencies[1].component, "kickside/crm")
-                test.eq(out.module_count, 1)
-                test.eq(out.modules[1].name, "kickside/crm")
-
-                out = api_http.filter_dependencies({ dependencies = { { component = "a/b" } }, count = 1 },
-                    function() return false end)
-                test.eq(out.count, 0)
-                test.is_nil(out.modules)
-            end)
-
             it("publishes uninstall as one exact dependency delete", function()
                 local gov_state = ({}) :: any
                 local svc = hub.new({ governance = fake_governance(gov_state) }) :: any

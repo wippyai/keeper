@@ -142,30 +142,6 @@ function M.require_actor(res)
     return actor
 end
 
--- True when the caller's policies allow the action on the resource.
-function M.allowed(action, resource)
-    return type(resource) == "string" and resource ~= "" and security.can(action, resource) == true
-end
-
--- Keeps the dependency and module rows that the predicate allows by component.
-function M.filter_dependencies(result, allowed)
-    local dependencies = {}
-    for _, row in ipairs(result.dependencies or {}) do
-        if allowed(row.component) then table.insert(dependencies, row) end
-    end
-    result.dependencies = dependencies
-    result.count = #dependencies
-    if result.modules ~= nil then
-        local modules = {}
-        for _, row in ipairs(result.modules) do
-            if allowed(row.name) then table.insert(modules, row) end
-        end
-        result.modules = modules
-        result.module_count = #modules
-    end
-    return result
-end
-
 function M.require_admin_actor(res)
     local actor = M.require_actor(res)
     if not actor then return nil end

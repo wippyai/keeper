@@ -19,9 +19,7 @@ local function handler()
         api_http.write_service_error(res, service_err)
         return
     end
-    api_http.write_ok(res, api_http.filter_dependencies(result, function(component)
-        return api_http.allowed(hub_service.ACTION_READ, component)
-    end))
+    api_http.write_ok(res, result)
 end
 
 return { handler = handler }

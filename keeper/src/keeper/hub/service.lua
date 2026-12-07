@@ -67,7 +67,6 @@ M.USER_HUB_PREFIX = "user."
 M.EVENT_TOPIC = "keeper.hub"
 M.ACTION_INSTALL = "hub.dependency.install"
 M.ACTION_UNINSTALL = "hub.dependency.uninstall"
-M.ACTION_READ = "hub.dependency.read"
 M.EVENTS = {
     INSTALL_STARTED = "hub.install.started",
     INSTALL_FINISHED = "hub.install.finished",
