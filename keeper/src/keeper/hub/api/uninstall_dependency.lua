@@ -16,7 +16,7 @@ local function handler()
         return
     end
 
-    local result, service_err = hub_service.uninstall(body, { actor_id = actor:id() })
+    local result, service_err = hub_service.uninstall(body, { actor_id = actor:id(), authorize_components = true })
     if not result then
         api_http.write_service_error(res, service_err)
         return

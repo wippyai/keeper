@@ -5,6 +5,7 @@ local sql = require("sql")
 local sql_dialect = require("sql_dialect")
 local uuid = require("uuid")
 local process = require("process")
+local security = require("security")
 local system = require("system")
 local planner = require("planner")
 local governance = require("governance")
@@ -26,6 +27,7 @@ type ServiceDeps = {
     sql: unknown?,
     uuid: unknown?,
     process: unknown?,
+    security: unknown?,
     system: unknown?,
     planner: unknown?,
     ownership: unknown?,
@@ -42,6 +44,8 @@ type HubService = {
     sql: unknown,
     uuid: unknown,
     process: unknown,
+    security: unknown,
+    authorize_components: boolean?,
     system: unknown,
     planner: unknown,
     ownership: unknown,
@@ -62,6 +66,8 @@ M.DEFAULT_VERSION = planner.DEFAULT_VERSION
 M.MIGRATION_HANDLER_FN = "keeper.develop.integrate.handlers:migration_handler"
 M.USER_HUB_PREFIX = "user."
 M.EVENT_TOPIC = "keeper.hub"
+M.ACTION_INSTALL = "hub.dependency.install"
+M.ACTION_UNINSTALL = "hub.dependency.uninstall"
 M.EVENTS = {
     INSTALL_STARTED = "hub.install.started",
     INSTALL_FINISHED = "hub.install.finished",
@@ -133,6 +139,7 @@ local ERROR_KIND_BY_CODE = {
     MIGRATIONS_APPLIED = errors.CONFLICT,
     DEPENDENCY_GRAPH_FAILED = errors.CONFLICT,
     DEPENDENCY_REQUIRED = errors.CONFLICT,
+    FORBIDDEN = errors.PERMISSION_DENIED,
     MIGRATION_SELECTION_STALE = errors.CONFLICT,
     UNAVAILABLE = errors.UNAVAILABLE,
 }
@@ -254,6 +261,7 @@ function M.new(deps: ServiceDeps?)
         sql = deps.sql or sql,
         uuid = deps.uuid or uuid,
         process = deps.process or process,
+        security = deps.security or security,
         system = deps.system or system,
         planner = deps.planner or planner,
         ownership = deps.ownership or ownership,
@@ -361,6 +369,16 @@ function Service:dependency_entries()
     rows = deploy_deps
     table.sort(rows, function(a, b) return tostring(a.id) < tostring(b.id) end)
     return rows, nil
+end
+
+-- External callers (HTTP, MCP) ask for the check with opts.authorize_components.
+-- The caller then needs a policy that allows the action on the component.
+function Service:authorize_component(action, component)
+    if not self.authorize_components then return nil end
+    component = trim(component)
+    if component ~= "" and self.security.can(action, component) == true then return nil end
+    return err("FORBIDDEN", action .. " is not allowed for " .. (component ~= "" and component or "this dependency"),
+        { action = action, component = component ~= "" and component or nil })
 end
 
 function Service:find_dependency(args)
@@ -700,6 +718,8 @@ function Service:dependency_create_or_update_op(entry, create_only)
             .. tostring(entry and entry.id))
     end
     local requested_component = trim(entry.data and entry.data.component)
+    local denied = self:authorize_component(M.ACTION_INSTALL, requested_component)
+    if denied then return nil, denied end
     if requested_component ~= "" then
         local deps, deps_err = self:dependency_entries()
         if not deps then return nil, deps_err end
@@ -1665,6 +1685,7 @@ end
 function Service:install(args, opts)
     args = args or {}
     opts = opts or {}
+    self.authorize_components = opts.authorize_components == true
 
     if args.dependencies ~= nil then
         return self:install_batch(args, opts)
@@ -1869,6 +1890,8 @@ function Service:plan_uninstall(args)
     if not dep then return nil, dep_err end
 
     local summary = M.dependency_summary(dep)
+    local denied = self:authorize_component(M.ACTION_UNINSTALL, summary.component)
+    if denied then return nil, denied end
 
     -- Resolve the remaining installed roots before any mutation. Besides
     -- determining what an ordinary uninstall can remove, this identifies a
@@ -2101,6 +2124,7 @@ end
 function Service:uninstall(args, opts)
     args = args or {}
     opts = opts or {}
+    self.authorize_components = opts.authorize_components == true
 
     local plan, plan_err = self:plan_uninstall(args)
     if not plan then return nil, plan_err end

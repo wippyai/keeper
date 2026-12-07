@@ -2024,6 +2024,58 @@ local function define_tests()
                 test.is_nil(gov_state.last_options.branch)
             end)
 
+            it("checks the component policy only for a caller that asks for it", function()
+                local asked = {}
+                local function svc_with(allowed, deps)
+                    deps = deps or { planner = no_requirements_planner() }
+                    deps.security = {
+                        can = function(action, resource)
+                            table.insert(asked, action .. " " .. resource)
+                            return allowed
+                        end,
+                    }
+                    return hub.new(deps) :: any
+                end
+                local install = { component = "wippy/terminal", version = ">=v0.0.7", dry_run = true }
+
+                local out, err = svc_with(false):install(install)
+                test.is_nil(err)
+                test.is_true(out.dry_run)
+                test.eq(#asked, 0)
+
+                out, err = svc_with(true):install(install, { authorize_components = true })
+                test.is_nil(err)
+                test.is_true(out.dry_run)
+                test.eq(asked[1], "hub.dependency.install wippy/terminal")
+
+                out, err = svc_with(false):install(install, { authorize_components = true })
+                test.is_nil(out)
+                test.eq(err_code(err), "FORBIDDEN")
+                test.eq(err_kind(err), errors.PERMISSION_DENIED)
+                test.eq(err_details(err).component, "wippy/terminal")
+                test.eq(err_details(err).action, "hub.dependency.install")
+
+                local function installed()
+                    return { registry = fake_registry(fixture_entries()), sql = fake_sql({}), planner = planner }
+                end
+                local uninstall = { component = "wippy/foo", migration_policy = "leave", dry_run = true }
+
+                asked = {}
+                out, err = svc_with(false, installed()):uninstall(uninstall)
+                test.is_nil(err)
+                test.is_true(out.dry_run)
+                test.eq(#asked, 0)
+
+                out, err = svc_with(true, installed()):uninstall(uninstall, { authorize_components = true })
+                test.is_nil(err)
+                test.eq(asked[1], "hub.dependency.uninstall wippy/foo")
+
+                out, err = svc_with(false, installed()):uninstall(uninstall, { authorize_components = true })
+                test.is_nil(out)
+                test.eq(err_code(err), "FORBIDDEN")
+                test.eq(err_details(err).component, "wippy/foo")
+            end)
+
             it("publishes uninstall as one exact dependency delete", function()
                 local gov_state = ({}) :: any
                 local svc = hub.new({ governance = fake_governance(gov_state) }) :: any
@@ -6239,6 +6291,7 @@ local function define_tests()
                 test.is_true(out.dry_run)
                 test.eq((calls.install :: any).args.parameters["wippy.foo:router"], "app:api")
                 test.eq((calls.install :: any).opts.actor_id, "admin-1")
+                test.is_true((calls.install :: any).opts.authorize_components)
 
                 out, err = hub_dependencies_tool._handle({
                     action = "uninstall",
@@ -6248,6 +6301,7 @@ local function define_tests()
                 }, deps)
                 test.is_nil(err)
                 test.is_true(out.dry_run)
+                test.is_true((calls.uninstall :: any).opts.authorize_components)
                 test.eq((calls.uninstall :: any).args.migration_policy, "leave")
                 test.eq((calls.uninstall :: any).opts.actor_id, "admin-1")
             end)

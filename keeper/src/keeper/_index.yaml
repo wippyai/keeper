@@ -416,6 +416,8 @@ entries:
         path: ".groups +="
       - entry: keeper.hub.security:admin_catalog
         path: ".groups +="
+      - entry: keeper.hub.security:admin_dependencies
+        path: ".groups +="
       - entry: keeper.hub.security:admin_install_process
         path: ".groups +="
       - entry: keeper.hub.security:admin_install_lock

@@ -45,6 +45,7 @@ entries:
       - sql
       - uuid
       - process
+      - security
       - system
     imports:
       bootloader: wippy.bootloader:bootloader

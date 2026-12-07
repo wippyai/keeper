@@ -36,12 +36,12 @@ function M._handle(input: unknown?, deps: HandleDeps?)
         if not deps.actor_id or deps.actor_id == "" then
             return nil, "actor_id is required"
         end
-        return svc.install(args, { actor_id = deps.actor_id })
+        return svc.install(args, { actor_id = deps.actor_id, authorize_components = true })
     elseif action == "uninstall" then
         if not deps.actor_id or deps.actor_id == "" then
             return nil, "actor_id is required"
         end
-        return svc.uninstall(args, { actor_id = deps.actor_id })
+        return svc.uninstall(args, { actor_id = deps.actor_id, authorize_components = true })
     end
 
     return nil, "unknown Hub dependency action: " .. tostring(action)

@@ -33,6 +33,18 @@ entries:
         - access
       effect: allow
 
+  - name: admin_dependencies
+    kind: security.policy
+    meta:
+      comment: Allow Keeper administrators to install and uninstall every Hub component. A narrower principal gets a policy that names its components.
+    groups: []
+    policy:
+      resources: '*'
+      actions:
+        - hub.dependency.install
+        - hub.dependency.uninstall
+      effect: allow
+
   - name: admin_install_process
     kind: security.policy
     meta:
