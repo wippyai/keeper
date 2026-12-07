@@ -97,6 +97,12 @@ local function service_error_response(service_err)
     }
 end
 
+function M.write_accepted(res, payload)
+    res:set_status(http.STATUS.ACCEPTED)
+    res:set_content_type(http.CONTENT.JSON)
+    res:write_json(merge_success(payload))
+end
+
 function M.write_service_error(res, service_err)
     local status, body = service_error_response(service_err)
     res:set_status(status)

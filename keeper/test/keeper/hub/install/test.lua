@@ -17,10 +17,10 @@ end
 
 local URL = api_test.endpoint("/api/keeper-test/hub/install")
 
-local function post(args, topic, timeout)
+local function post(args, topic, timeout, query)
     args.observer = process.pid()
     args.topic = topic
-    return http_client.post(URL, {
+    return http_client.post(URL .. (query or ""), {
         headers = { ["Content-Type"] = "application/json" },
         body = json.encode(args),
         timeout = timeout,
@@ -119,6 +119,45 @@ local function define_tests()
             test.is_nil(admitted_err)
             test.eq(admitted.status_code, 200)
             assert_steps(steps, INSTALL_STEPS)
+        end)
+
+        test.it("answers 202 at the wait limit, keeps the install running and holds the lock", function()
+            local steps, topic = listen_steps()
+            local res, client_err = post({ apply_for = "1500ms" }, topic, "5s", "?wait_seconds=1")
+            test.is_nil(client_err)
+            test.eq(res.status_code, 202)
+            local body = json.decode(res.body)
+            test.eq(body.success, true)
+            test.eq(body.status, "running")
+            test.eq(next_step(steps), "apply_started")
+
+            local rejected, rejected_err = post({}, topic, "5s")
+            test.is_nil(rejected_err)
+            test.eq(rejected.status_code, 409)
+
+            assert_steps(steps, { "apply_done", "migrations", "bootloaders" })
+        end)
+
+        test.it("answers the install payload when it ends inside the wait limit", function()
+            local steps, topic = listen_steps()
+            local res
+            for _ = 1, 20 do
+                res = post({}, topic, "5s", "?wait_seconds=5")
+                if res and res.status_code ~= 409 then break end
+                time.sleep("50ms")
+            end
+            assert_steps(steps, INSTALL_STEPS)
+            test.eq(res.status_code, 200)
+            test.eq(json.decode(res.body).operation_id, "op-1")
+        end)
+
+        test.it("refuses a wait limit that is not a whole number of seconds in range", function()
+            for _, value in ipairs({ "0", "-1", "1.5", "abc", "3601" }) do
+                local res, client_err = post({}, "unused", "5s", "?wait_seconds=" .. value)
+                test.is_nil(client_err)
+                test.eq(res.status_code, 400)
+                test.eq(json.decode(res.body).code, "BAD_REQUEST")
+            end
         end)
 
         test.it("runs a dry run alongside an install", function()

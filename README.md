@@ -98,6 +98,19 @@ all requested roots together before requirement validation and commits them in
 one governance changeset. Request order does not determine which dependency
 capabilities are available. Existing single-component requests keep their shape.
 
+The HTTP and MCP install and uninstall actions check a policy for each
+component. The caller needs `hub.dependency.install` or
+`hub.dependency.uninstall` on the component, such as `kickside/crm`. Keeper
+administrators hold both actions on every component. A narrower principal gets
+a policy that names its components. A direct call to the Hub service from
+application code does not run this check.
+
+`POST /keeper/hub/dependencies/install?wait_seconds=N` (1 to 3600) limits the
+wait for the install. An install that still runs at the limit answers 202 with
+`status: running` and continues. Until it ends, a new install answers 409
+`CONFLICT`. Read `GET /keeper/hub/dependencies` to see the result. Without
+`wait_seconds` the request waits for the install to end.
+
 ## Verify
 
 Run the stored timestamp regressions in timezones on both sides of UTC:

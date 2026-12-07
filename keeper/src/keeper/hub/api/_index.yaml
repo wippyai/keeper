@@ -114,6 +114,8 @@ entries:
     modules:
       - logger
       - process
+      - time
+      - channel
     imports:
       api_http: keeper.hub.api:http
       keeper_config: keeper:config
