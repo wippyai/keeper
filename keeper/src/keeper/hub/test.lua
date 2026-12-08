@@ -4627,6 +4627,68 @@ local function define_tests()
                 test.eq(err_code(malformed_err), "BAD_REQUEST")
             end)
 
+            it("reports a declared dependency that Hub does not list", function()
+                local svc = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/app"] = {
+                            {
+                                version = "v1.0.0",
+                                entry_kinds = { "ns.dependency", "function.lua" },
+                                dependencies = {
+                                    { org = "acme", name = "open", version = "v1.0.0" },
+                                },
+                                inspect = {
+                                    entries = {
+                                        { id = "acme.app:open", kind = "ns.dependency",
+                                            data = { component = "acme/open", version = "v1.0.0" } },
+                                        { id = "acme.app:restricted", kind = "ns.dependency",
+                                            data = { component = "acme/restricted", version = ">=1.0.0" } },
+                                    },
+                                },
+                            },
+                        },
+                        ["acme/open"] = { { version = "v1.0.0" } },
+                    }),
+                    registry = fake_registry({}),
+                }) :: any
+
+                local plan, err = svc:plan_install({ component = "acme/app", version = "v1.0.0" })
+
+                test.is_nil(plan)
+                test.not_nil(err)
+                test.contains(tostring(err), "acme/restricted")
+            end)
+
+            it("keeps the Hub dependency list when it covers every declared dependency", function()
+                local svc = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/app"] = {
+                            {
+                                version = "v1.0.0",
+                                entry_kinds = { "ns.dependency", "function.lua" },
+                                dependencies = {
+                                    { org = "acme", name = "open", version = "v1.0.0" },
+                                },
+                                inspect = {
+                                    entries = {
+                                        { id = "acme.app:open", kind = "ns.dependency",
+                                            data = { component = "acme/open", version = "v1.0.0" } },
+                                    },
+                                },
+                            },
+                        },
+                        ["acme/open"] = { { version = "v1.0.0" } },
+                    }),
+                    registry = fake_registry({}),
+                }) :: any
+
+                local plan, err = svc:plan_install({ component = "acme/app", version = "v1.0.0" })
+
+                test.is_nil(err)
+                test.eq(plan.module_count, 2)
+                test.eq(plan.graph[2].module, "acme/open")
+            end)
+
             it("uses Hub dependency metadata when version metadata omits dependency edges", function()
                 local svc = planner.new({
                     catalog = fake_catalog({

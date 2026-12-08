@@ -1330,6 +1330,12 @@ function Planner:load_artifact(component, selected)
 end
 
 function Planner:dependency_details(component, selected)
+    local listed, listed_err = self:listed_dependency_details(component, selected)
+    if not listed then return listed, listed_err end
+    return self:declared_dependency_details(component, listed)
+end
+
+function Planner:listed_dependency_details(component, selected)
     if not selected then return selected, nil end
     local selected_item = selected :: VersionItem
     if #(selected_item.dependencies or {}) > 0 or not has_entry_kind(selected_item, "ns.dependency") then
@@ -1356,6 +1362,41 @@ function Planner:dependency_details(component, selected)
     local merged = shallow_copy(selected_item)
     merged.dependencies = result.items or result.dependencies or {}
     return merged, nil
+end
+
+-- Hub lists a dependency only when the token can read the module it names, so
+-- its list can be shorter than the one the artifact declares. A declared
+-- dependency that Hub left out is added back: its lookup then reports that the
+-- module is unavailable, in place of a plan that silently lacks its subtree.
+function Planner:declared_dependency_details(component, selected)
+    if not selected or not has_entry_kind(selected, "ns.dependency") then return selected, nil end
+    -- Without the artifact there is nothing to compare, and nothing to install.
+    local inspected = self:inspect_artifact(component, selected)
+    if not inspected then return selected, nil end
+
+    local listed = {}
+    for _, dep in ipairs(selected.dependencies or {}) do
+        local ref = module_ref_from_dep(dep)
+        if ref then listed[ref] = true end
+    end
+
+    local merged
+    for _, entry in ipairs((inspected :: any).entries or {}) do
+        local data = entry.kind == "ns.dependency" and entry.data or nil
+        local parsed = data and M.parse_component(data.component)
+        if parsed and not listed[parsed.component] then
+            listed[parsed.component] = true
+            if not merged then
+                merged = shallow_copy(selected)
+                merged.dependencies = {}
+                for _, dep in ipairs(selected.dependencies or {}) do table.insert(merged.dependencies, dep) end
+            end
+            table.insert(merged.dependencies, {
+                org = parsed.org, name = parsed.module, version_constraint = trim(data.version),
+            })
+        end
+    end
+    return merged or selected, nil
 end
 
 function Planner:select_version(component, constraint)
