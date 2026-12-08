@@ -1,5 +1,17 @@
 # Release Notes
 
+## keeper/keeper 0.5.124
+
+The install planner checks each module version's declared `ns.dependency`
+entries against the dependency list Hub returns. Hub omits a dependency the
+token cannot read; the planner now adds it back, so the plan fails and names
+that module instead of silently leaving out its requirements, migrations and
+version checks.
+
+Registry reconciliation skips the edge-existence lookup only for edges whose
+source entry was reset earlier in the same transaction. Edges from other
+transactions and repeated edges keep the normal lookup.
+
 ## keeper/keeper 0.5.123
 
 The UI tool signs in direct navigation requests with the caller’s short-lived
