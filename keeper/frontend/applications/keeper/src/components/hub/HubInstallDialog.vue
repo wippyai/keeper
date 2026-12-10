@@ -43,12 +43,15 @@ const scanSkipped = ref(false)
 let scanRevision = 0
 
 const plan = shallowRef<HubInstallPlanResponse | null>(null)
+const planRequest = shallowRef<InstallPayload | null>(null)
 const planLoading = ref(false)
 const fillLoading = ref(false)
 const planError = ref<string | RequestFailure | null>(null)
 const requirements = shallowRef<HubPlanRequirement[]>([])
-const parameterValues = shallowRef<Record<string, RequirementValue>>({})
-const bindingValues = shallowRef<Record<string, RequirementValue>>({})
+// Operator intent: deliberate edits and accepted suggestions, keyed by requirement.
+// Direct rows travel as `parameters`, transitive rows as `requirement_bindings`.
+const parameterEdits = shallowRef<Record<string, RequirementValue>>({})
+const bindingEdits = shallowRef<Record<string, RequirementValue>>({})
 
 const pendingSuggestions = shallowRef<Record<string, HubPlanRequirement>>({})
 const acceptedSuggestions = shallowRef<Record<string, HubPlanRequirement>>({})
@@ -90,10 +93,11 @@ function reset() {
   error.value = null
   resetScanDecision()
   plan.value = null
+  planRequest.value = null
   planError.value = null
   requirements.value = []
-  parameterValues.value = {}
-  bindingValues.value = {}
+  parameterEdits.value = {}
+  bindingEdits.value = {}
   fillLoading.value = false
   void loadInstalledVersions()
   void loadPlan()
@@ -111,10 +115,10 @@ function requirementKey(req: { parameter_name?: string; full_id?: string; name?:
   return (req.parameter_name || req.full_id || req.name || '').trim()
 }
 
-// Parameters attach to the module being installed, so only the root module's
-// requirements are editable and submitted. The root set comes from the plan
-// graph (depth 0); requirement rows carry the owning module + transitive flag
-// as a fallback when the graph is absent.
+// Parameters attach to the module being installed, so root rows are edited as
+// parameters and transitive rows as dependency bindings. The root set comes
+// from the plan graph (depth 0); requirement rows carry the owning module +
+// transitive flag as a fallback when the graph is absent.
 const rootModules = computed<Set<string>>(() => {
   const set = new Set<string>()
   for (const n of plan.value?.graph || []) {
@@ -132,33 +136,27 @@ function isRootRequirement(req: HubPlanRequirement): boolean {
 const rootRequirements = computed(() => requirements.value.filter(isRootRequirement))
 const transitiveRequirements = computed(() => requirements.value.filter(req => !isRootRequirement(req)))
 
-// A transitive requirement blocks installation until its reviewed dependency
-// binding has a compatible value.
-function isTransitiveBlocker(req: HubPlanRequirement): boolean {
-  if (!valueIsEmpty(bindingValues.value[requirementKey(req)])) return !!req.invalid
-  if (req.missing) return true
-  if (req.invalid) return true
-  return !!req.required && valueIsEmpty(req.value)
+function isBlocker(req: HubPlanRequirement): boolean {
+  return !!req.missing || !!req.invalid
 }
 
-const transitiveBlockers = computed(() => transitiveRequirements.value.filter(isTransitiveBlocker))
+const transitiveBlockers = computed(() => transitiveRequirements.value.filter(isBlocker))
+const missingRequirements = computed(() => rootRequirements.value.filter(isBlocker).map(requirementKey))
 
-function transitiveValue(req: HubPlanRequirement): RequirementValue {
-  return bindingValues.value[requirementKey(req)] ?? req.value ?? ''
+function editsFor(req: HubPlanRequirement): Record<string, RequirementValue> {
+  return isRootRequirement(req) ? parameterEdits.value : bindingEdits.value
 }
 
-function setBinding(req: HubPlanRequirement, value: RequirementValue) {
-  invalidateReview()
-  const key = requirementKey(req)
-  bindingValues.value = {...bindingValues.value, [key]: value}
-  removeAcceptedSuggestion(key)
+function displayedValue(req: HubPlanRequirement): RequirementValue {
+  return editsFor(req)[requirementKey(req)] ?? req.value ?? ''
 }
 
-function setParameter(req: HubPlanRequirement, value: RequirementValue) {
+function setEdit(req: HubPlanRequirement, value: RequirementValue) {
   const key = requirementKey(req)
   if (!key) return
-  if (parameterValues.value[key] !== value) invalidateReview()
-  parameterValues.value = {...parameterValues.value, [key]: value}
+  if (valueText(displayedValue(req)) !== valueText(value)) invalidateReview()
+  if (isRootRequirement(req)) parameterEdits.value = {...parameterEdits.value, [key]: value}
+  else bindingEdits.value = {...bindingEdits.value, [key]: value}
   removeAcceptedSuggestion(key)
 }
 
@@ -192,37 +190,56 @@ function markNamespaceTouched() {
 
 const plannedDependencyId = computed(() => plan.value?.dependency?.id || '')
 
-function applyPlan(next: HubInstallPlanResponse, previousValues: Record<string, RequirementValue> = parameterValues.value) {
+// A cleared edit is not intent: the row returns to Keeper's own resolution.
+function intentEntries(edits: Record<string, RequirementValue>): Array<{ name: string; value: RequirementValue }> | undefined {
+  const out = Object.entries(edits)
+    .filter(([, value]) => !valueIsEmpty(value))
+    .map(([name, value]) => ({name, value}))
+  return out.length ? out : undefined
+}
+
+// The plan request carries only the dialog target and the operator's edits;
+// Keeper resolves every other value and returns the request that installs it.
+function intentRequest(): InstallPayload {
+  return {
+    component: props.component.trim(),
+    version: version.value.trim() || undefined,
+    namespace: namespacePayload(),
+    run_migrations: runMigrations.value,
+    migration_policy: runMigrations.value ? 'up' : 'none',
+    parameters: intentEntries(parameterEdits.value),
+    requirement_bindings: intentEntries(bindingEdits.value),
+  }
+}
+
+function keepActive(edits: Record<string, RequirementValue>, active: Set<string>): Record<string, RequirementValue> {
+  return Object.fromEntries(Object.entries(edits).filter(([key, value]) => active.has(key) && !valueIsEmpty(value)))
+}
+
+function applyPlan(next: HubInstallPlanResponse, request: InstallPayload) {
   plan.value = next
+  planRequest.value = request
   planCurrent.value = true
   requirements.value = next.requirements || []
   const activeKeys = new Set(requirements.value.map(requirementKey))
   inputValidity.value = Object.fromEntries(Object.entries(inputValidity.value).filter(([key]) => activeKeys.has(key)))
-  const values: Record<string, RequirementValue> = {}
-  for (const req of rootRequirements.value) {
-    const key = requirementKey(req)
-    if (!key) continue
-    values[key] = req.value ?? previousValues[key] ?? ''
-  }
-  parameterValues.value = values
-  bindingValues.value = Object.fromEntries((next.install_payload.requirement_bindings || [])
-    .map(binding => [binding.name, binding.value]))
+  parameterEdits.value = keepActive(parameterEdits.value, activeKeys)
+  bindingEdits.value = keepActive(bindingEdits.value, activeKeys)
 }
 
-const gapIds = computed(() => requirements.value.filter(req => {
-  const value = isRootRequirement(req) ? parameterValues.value[requirementKey(req)] : transitiveValue(req)
-  return valueIsEmpty(value) && (req.missing || req.value_source === 'conflict' || req.suggestions?.length || req.expected_type)
-}).map(req => req.full_id || requirementKey(req)))
+const gapIds = computed(() => requirements.value.filter(req =>
+  valueIsEmpty(displayedValue(req)) && (req.missing || req.value_source === 'conflict' || req.suggestions?.length || req.expected_type),
+).map(req => req.full_id || requirementKey(req)))
 const pendingCount = computed(() => Object.keys(pendingSuggestions.value).length)
 
 async function fillGaps() {
   const ids = [...gapIds.value]
-  if (!planCurrent.value || !ids.length) return
+  if (!planCurrent.value || !planRequest.value || !ids.length) return
   fillLoading.value = true
   fillError.value = null
   const revision = reviewRevision
   try {
-    const next = await fillHubRequirementGaps(api, {...installPayload(), requirement_ids: ids})
+    const next = await fillHubRequirementGaps(api, {...planRequest.value, requirement_ids: ids})
     if (revision !== reviewRevision) return
     const selected = new Set(ids)
     const proposals: Record<string, HubPlanRequirement> = {}
@@ -256,8 +273,8 @@ async function acceptSuggestions(keys: string[]) {
   for (const suggestion of selected) {
     const key = requirementKey(suggestion)
     if (suggestion.value === undefined) continue
-    if (isRootRequirement(suggestion)) parameterValues.value = {...parameterValues.value, [key]: suggestion.value}
-    else bindingValues.value = {...bindingValues.value, [key]: suggestion.value}
+    if (isRootRequirement(suggestion)) parameterEdits.value = {...parameterEdits.value, [key]: suggestion.value}
+    else bindingEdits.value = {...bindingEdits.value, [key]: suggestion.value}
     accepted[key] = suggestion
   }
   invalidateReview()
@@ -271,8 +288,7 @@ async function acceptSuggestions(keys: string[]) {
     const key = requirementKey(req)
     const suggestion = remaining[key]
     if (!suggestion || req.expected_type !== suggestion.expected_type || req.expected_kind !== suggestion.expected_kind) continue
-    const value = isRootRequirement(req) ? parameterValues.value[key] : transitiveValue(req)
-    if (!valueIsEmpty(value)) continue
+    if (!valueIsEmpty(displayedValue(req))) continue
     if (req.expected_kind && !req.suggestions?.some(candidate => candidate.value === suggestion.value)) continue
     stillValid[key] = suggestion
   }
@@ -288,8 +304,7 @@ function rejectSuggestion(req: HubPlanRequirement) {
 function editSuggestion(req: HubPlanRequirement) {
   const suggestion = pendingSuggestions.value[requirementKey(req)]
   if (suggestion?.value === undefined) return
-  if (isRootRequirement(req)) setParameter(req, suggestion.value)
-  else setBinding(req, suggestion.value)
+  setEdit(req, suggestion.value)
 }
 
 function resolutionRow(req: HubPlanRequirement): HubPlanRequirement {
@@ -302,25 +317,15 @@ async function loadPlan() {
   const revision = reviewRevision
   planLoading.value = true
   planError.value = null
-  const previousValues = { ...parameterValues.value }
-  const existing = Object.entries(previousValues)
-    .filter(([, value]) => !valueIsEmpty(value))
-    .map(([name, value]) => ({ name, value }))
+  const request = intentRequest()
   try {
-    const next = await planHubInstall(api, {
-      component: props.component.trim(),
-      version: version.value.trim() || undefined,
-      namespace: namespacePayload(),
-      run_migrations: runMigrations.value,
-      migration_policy: runMigrations.value ? 'up' : 'none',
-      parameters: existing.length ? existing : undefined,
-      requirement_bindings: Object.entries(bindingValues.value).map(([name, value]) => ({name, value})),
-    })
+    const next = await planHubInstall(api, request)
     if (revision !== reviewRevision) return
-    applyPlan(next, previousValues)
+    applyPlan(next, request)
   } catch (e: any) {
     if (revision !== reviewRevision) return
     plan.value = null
+    planRequest.value = null
     planCurrent.value = false
     planError.value = hubRequestError(e)
   } finally {
@@ -347,39 +352,6 @@ async function loadInstalledVersions() {
   }
 }
 
-function parametersPayload(): Array<{ name: string; value: RequirementValue }> | undefined {
-  const out: Array<{ name: string; value: RequirementValue }> = []
-  for (const req of rootRequirements.value) {
-    const key = requirementKey(req)
-    if (!key) continue
-    const value = parameterValues.value[key]
-    if (!valueIsEmpty(value) && !req.invalid && value !== undefined) out.push({ name: key, value })
-  }
-  return out.length ? out : undefined
-}
-
-function installPayload(): InstallPayload {
-  return {
-    component: props.component.trim(),
-    version: version.value.trim() || undefined,
-    namespace: namespacePayload(),
-    run_migrations: runMigrations.value,
-    migration_policy: runMigrations.value ? 'up' : 'none',
-    parameters: parametersPayload(),
-    requirement_bindings: Object.entries(bindingValues.value).map(([name, value]) => ({name, value})),
-  }
-}
-
-const missingRequirements = computed<string[]>(() => {
-  const missing: string[] = []
-  for (const req of rootRequirements.value) {
-    const key = requirementKey(req)
-    if (!key || (!req.required && !req.missing)) continue
-    if (req.invalid || valueIsEmpty(parameterValues.value[key])) missing.push(key)
-  }
-  return missing
-})
-
 function resetScanDecision() {
   scanRevision += 1
   scanLoading.value = false
@@ -389,8 +361,9 @@ function resetScanDecision() {
 }
 
 async function runSecurityScan() {
-  if (!props.component.trim()) {
-    scanError.value = 'Component required'
+  const current = planCurrent.value ? plan.value : null
+  if (!current) {
+    scanError.value = 'Review a current install plan before scanning'
     return
   }
   scanLoading.value = true
@@ -400,7 +373,7 @@ async function runSecurityScan() {
   const revision = scanRevision + 1
   scanRevision = revision
   try {
-    const result = await scanHubInstall(api, installPayload())
+    const result = await scanHubInstall(api, current.install_payload)
     if (revision === scanRevision) scanResult.value = result
   } catch (e: any) {
     if (revision !== scanRevision) return
@@ -420,7 +393,7 @@ function skipSecurityScan() {
 
 const scanDecisionMade = computed(() => scanSkipped.value || !!scanResult.value)
 const installDisabled = computed(() =>
-  !plan.value || !planCurrent.value || plan.value.applicable === false ||
+  !plan.value || !planCurrent.value || plan.value.applicable !== true ||
   pendingCount.value > 0 || Object.values(inputValidity.value).includes(false) ||
   busy.value ||
   planLoading.value ||
@@ -460,14 +433,6 @@ const scanFindings = computed<Array<HubScanFinding & { module_name: string }>>((
 })
 
 async function submit() {
-  if (installDisabled.value) {
-    error.value = 'Review a valid current plan and confirm requirement suggestions before installing'
-    return
-  }
-  if (!props.component.trim()) {
-    error.value = 'Component required'
-    return
-  }
   if (missingRequirements.value.length) {
     const n = missingRequirements.value.length
     error.value = `Configure required parameter${n === 1 ? '' : 's'}: ${missingRequirements.value.join(', ')}`
@@ -478,10 +443,15 @@ async function submit() {
     error.value = `Configure dependency requirement ${requirementKey(req)} of ${req.module} before installing`
     return
   }
+  const current = plan.value
+  if (installDisabled.value || !current) {
+    error.value = 'Review a valid current plan and confirm requirement suggestions before installing'
+    return
+  }
   busy.value = true
   error.value = null
   try {
-    const result = await installHubDependency(api, installPayload())
+    const result = await installHubDependency(api, current.install_payload)
     busy.value = false
     emit('installed', props.component.trim(), applyWarnings(result))
     close()
@@ -490,9 +460,9 @@ async function submit() {
     if (data?.code === 'PARAMETER_TARGET_TRANSITIVE') {
       error.value = data.error || data.message || 'Parameter targets a transitive module; install that module directly with this parameter'
     } else {
-      const details = data?.details
-      if (details?.requirements && details?.install_payload) applyPlan(details)
       error.value = hubRequestError(e)
+      busy.value = false
+      void loadPlan()
     }
   } finally {
     busy.value = false
@@ -665,10 +635,10 @@ const planSummary = computed(() => {
                 <span v-if="req.targets?.length" class="text-[9px]" style="color: var(--p-text-muted-color)">{{ req.targets.length }} target{{ req.targets.length === 1 ? '' : 's' }}</span>
               </div>
               <RequirementValueInput
-                :model-value="parameterValues[requirementKey(req)] ?? ''"
+                :model-value="displayedValue(req)"
                 :requirement="req"
                 :placeholder="requirementPlaceholder(req)"
-                @update:model-value="setParameter(req, $event)"
+                @update:model-value="setEdit(req, $event)"
                 @commit="loadPlan"
                 @validity="inputValid(req, $event)"
               />
@@ -692,21 +662,21 @@ const planSummary = computed(() => {
               v-for="req in transitiveRequirements"
               :key="req.parameter_name || req.name"
               class="transitive-req"
-              :class="{ blocked: isTransitiveBlocker(req) }"
+              :class="{ blocked: isBlocker(req) }"
             >
               <div class="flex items-center gap-2 mb-1">
                 <span class="mono text-[11px]" style="color: var(--p-text-color)">{{ req.parameter_name || req.name }}</span>
                 <span class="text-[9px]" style="color: var(--p-text-muted-color)">transitive</span>
-                <span v-if="isTransitiveBlocker(req)" class="text-[9px]" style="color: var(--p-danger-500)">unsatisfied</span>
+                <span v-if="isBlocker(req)" class="text-[9px]" style="color: var(--p-danger-500)">unsatisfied</span>
                 <span v-else-if="req.value_source && req.value_source !== 'empty'" class="text-[9px]" style="color: var(--p-text-muted-color)">{{ req.value_source }}</span>
               </div>
-              <RequirementValueInput :model-value="transitiveValue(req)" :requirement="req"
+              <RequirementValueInput :model-value="displayedValue(req)" :requirement="req"
                 :disabled="busy || planLoading || fillLoading" :placeholder="requirementPlaceholder(req)"
-                @update:model-value="setBinding(req, $event)" @commit="loadPlan"
+                @update:model-value="setEdit(req, $event)" @commit="loadPlan"
                 @validity="inputValid(req, $event)" />
               <RequirementResolution :requirement="resolutionRow(req)" :suggestion="pendingSuggestions[requirementKey(req)]"
                 @accept="acceptSuggestions([requirementKey(req)])" @reject="rejectSuggestion(req)" @edit="editSuggestion(req)" />
-              <div v-if="isTransitiveBlocker(req)" class="mt-1 text-[10px]" style="color: var(--p-danger-500)">
+              <div v-if="isBlocker(req)" class="mt-1 text-[10px]" style="color: var(--p-danger-500)">
                 {{ req.invalid_reason || 'No value satisfies this requirement.' }}
               </div>
               <div v-else class="mt-1 text-[10px]" style="color: var(--p-text-muted-color)">
