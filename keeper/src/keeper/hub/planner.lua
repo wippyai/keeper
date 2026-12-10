@@ -418,6 +418,9 @@ end
 
 local function deep_copy(value)
     if type(value) ~= "table" then return value end
+    -- JSON decoding carries the shape of an empty object or array into the
+    -- registry. Copying only the keys would discard that shape.
+    if next(value) == nil then return (json.decode((json.encode(value)))) end
     local out = {}
     for k, v in pairs(value) do out[k] = deep_copy(v) end
     return out
@@ -448,6 +451,7 @@ end
 -- the same fields are the same configuration regardless of table identity.
 local function value_key(value): string
     if type(value) ~= "table" then return type(value) .. ":" .. tostring(value) end
+    if next(value) == nil then return "table:" .. (json.encode(value) or "[]") end
     local keys = {}
     for k in pairs(value) do table.insert(keys, k) end
     table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
@@ -2094,65 +2098,72 @@ function Planner:plan_requirements(graph, supplied_parameters)
         return rows, nil
     end
 
-    local function registry_values_for_kind(kind)
-        kind = trim(kind)
+    local function load_planned_resources(kind)
         for _, node in ipairs(graph or {}) do
             if not loaded[node.module] and (node.installed ~= true or node.direct == true) then
                 for _, actual in ipairs(node.entry_kinds or {}) do
-                    if kind_matches(kind, actual) then
+                    if kind == nil or kind_matches(kind, actual) then
                         local artifact, artifact_err = self:inspect_artifact(node.module, {
                             id = node.version_id, version = node.version,
                         })
-                        if not artifact then return nil, artifact_err end
-                        for _, entry in ipairs(artifact.entries or {}) do
-                            planned_resources[entry.id] = entry.kind
+                        if not artifact and kind then return nil, artifact_err end
+                        if artifact then
+                            for _, entry in ipairs(artifact.entries or {}) do
+                                planned_resources[entry.id] = entry.kind
+                            end
+                            loaded[node.module] = true
                         end
-                        loaded[node.module] = true
                         break
                     end
                 end
             end
         end
-        if kind == "" then return {}, nil end
-        if kind == "security.scope" then
-            local out = {}
-            local seen = {}
+        return true, nil
+    end
 
-            local function add(value, actual_kind, label, description)
-                value = trim(value)
-                if value == "" or seen[value] then return end
-                seen[value] = true
-                table.insert(out, {
-                    value = value,
-                    kind = actual_kind or kind,
-                    label = trim(label) ~= "" and trim(label) or value,
-                    description = trim(description),
-                })
-            end
+    local function security_scope_candidates(entries)
+        local kind = "security.scope"
+        local out = {}
+        local seen = {}
 
-            local entries, entries_err = self.native_entries, nil
-            if not entries then entries, entries_err = registry_rows() end
-            if not entries then return nil, entries_err end
-            for _, row in ipairs(entries) do
-                local meta = type(row.meta) == "table" and row.meta or {}
-                local data = type(row.data) == "table" and row.data or row
-                if row.kind == "security.scope" then
-                    add(row.id, row.kind, meta.title, meta.comment or meta.description)
-                elseif row.kind == "security.policy" then
-                    for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
-                        add(group, kind)
-                    end
-                elseif row.kind == "registry.entry" and trim(meta.type) == "kickside.security.role" then
-                    add(data.role_id, kind, meta.title, meta.comment or meta.description)
-                end
-            end
-
-            table.sort(out, function(a, b) return tostring(a.value) < tostring(b.value) end)
-            return effective_candidates(kind, out), nil
+        local function add(value, actual_kind, label, description)
+            value = trim(value)
+            if value == "" or seen[value] then return end
+            seen[value] = true
+            table.insert(out, {
+                value = value,
+                kind = actual_kind or kind,
+                label = trim(label) ~= "" and trim(label) or value,
+                description = trim(description),
+            })
         end
 
+        for _, row in ipairs(entries) do
+            local meta = type(row.meta) == "table" and row.meta or {}
+            local data = type(row.data) == "table" and row.data or row
+            if row.kind == "security.scope" then
+                add(row.id, row.kind, meta.title, meta.comment or meta.description)
+            elseif row.kind == "security.policy" then
+                for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
+                    add(group, kind)
+                end
+            elseif row.kind == "registry.entry" and trim(meta.type) == "kickside.security.role" then
+                add(data.role_id, kind, meta.title, meta.comment or meta.description)
+            end
+        end
+
+        table.sort(out, function(a, b) return tostring(a.value) < tostring(b.value) end)
+        return effective_candidates(kind, out)
+    end
+
+    local function registry_values_for_kind(kind)
+        local ok, load_err = load_planned_resources(kind)
+        if not ok then return nil, load_err end
         local rows, rows_err = registry_rows()
         if not rows then return nil, rows_err end
+        if kind == "security.scope" then
+            return security_scope_candidates(self.native_entries or rows), nil
+        end
 
         local out = {}
         local seen = {}
@@ -2169,7 +2180,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
     local function candidate_set(candidates)
         local out = {}
         for _, candidate in ipairs(candidates or {}) do
-            out[trim(candidate.value)] = true
+            out[trim(candidate.value)] = candidate.kind
         end
         return out
     end
@@ -2190,9 +2201,65 @@ function Planner:plan_requirements(graph, supplied_parameters)
         })
     end
 
+    local function is_secret(req)
+        local meta = req.meta or {}
+        return req.secret == true or trim(meta.secret) == "true" or trim(meta.value_kind) == "secret"
+    end
+
+    local existing_by_short_name = {}
+    for _, param in ipairs(existing) do
+        local short = entry_name(param.name)
+        if short and type(param.value) == "string" then
+            local matches = existing_by_short_name[short] or {}
+            matches[#matches + 1] = param
+            existing_by_short_name[short] = matches
+        end
+    end
+
+    local live_by_id, scope_by_id
+    local function add_short_suggestions(suggestions, seen, req, full_id, kind, candidates)
+        local matches = existing_by_short_name[trim(req.name)]
+        if not matches or is_secret(req) or trim(req.meta and req.meta.value_type) ~= "" then return true end
+        if not live_by_id then
+            local rows, rows_err = registry_rows()
+            if not rows then return nil, rows_err end
+            live_by_id, scope_by_id = {}, {}
+            for _, row in ipairs(rows) do live_by_id[row.id] = row end
+            for _, scope in ipairs(security_scope_candidates(self.native_entries or rows)) do
+                scope_by_id[scope.value] = scope.kind
+            end
+        end
+
+        for _, match in ipairs(matches) do
+            local value = trim(match.value)
+            local source = live_by_id[match.name]
+            if match.name ~= full_id and not seen[value_key(value)] and value ~= ""
+                and (not source or (not is_secret(source) and trim(source.meta and source.meta.value_type) == "")) then
+                local actual
+                if kind then
+                    actual = candidates[value]
+                else
+                    local live = live_by_id[value]
+                    if entry_namespace(value) and planned_resources[value] == nil
+                        and not live and not scope_by_id[value] then
+                        load_planned_resources(nil)
+                    end
+                    actual = planned_resources[value]
+                    if actual == nil then actual = (live and live.kind) or scope_by_id[value] end
+                end
+                if actual then
+                    add_suggestion(suggestions, seen, value, value .. " from " .. match.dependency_id,
+                        "existing_short", match.dependency_id, actual)
+                end
+            end
+        end
+        return true
+    end
+
     local out = {}
     local values = {}
     local missing = {}
+    local applicable = true
 
     for _, node in ipairs(graph or {}) do
         -- An installed module reached through another package is existing
@@ -2201,7 +2268,9 @@ function Planner:plan_requirements(graph, supplied_parameters)
         -- evaluating the Hub artifact's requirements here would replace that
         -- binding with a new guess and can block an unrelated install. A
         -- direct install/update remains configurable and is planned normally.
-        if node.installed ~= true or node.direct == true then
+        -- Explicit sibling roots also own their own configuration in a batch.
+        if node.direct == true or (node.installed ~= true
+            and not (self.batch_components and self.batch_components[node.module])) then
             for _, req in ipairs(node.requirements or {}) do
             local name = trim(req.name)
             if name ~= "" then
@@ -2231,7 +2300,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     if not expected_kind then return true end
                     if type(v) == "table" then return false end
                     v = trim(v)
-                    return registry_candidate_set[v] == true
+                    return registry_candidate_set[v] ~= nil
                 end
 
                 local exact_existing = unique_existing_values(full_id)
@@ -2298,6 +2367,10 @@ function Planner:plan_requirements(graph, supplied_parameters)
                         expected_kind
                     )
                 end
+
+                local suggested, suggestion_err = add_short_suggestions(
+                    suggestions, suggestion_seen, req, full_id, expected_kind, registry_candidate_set)
+                if not suggested then return nil, suggestion_err end
 
                 for _, candidate in ipairs(registry_candidates) do
                     local registry_candidate = candidate :: any
@@ -2375,6 +2448,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     transitive = node.depth > 0,
                 }
                 row.missing = row.required and (value_is_empty(value) or row.invalid == true)
+                if row.missing or row.invalid then applicable = false end
                 table.insert(out, row)
             end
             end
@@ -2426,6 +2500,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
 
     return {
         requirements = out,
+        applicable = applicable,
         values = values,
         parameters = parameters,
         install_parameters = install_parameters,
@@ -2563,47 +2638,73 @@ function Planner:preview_dependencies(dependencies)
 end
 
 function Planner:preview_install(entry, requirement_plan)
-    local dependencies, by_id = {}, {}
-    local function include(dependency)
-        if by_id[dependency.id] then dependencies[by_id[dependency.id]] = dependency
-        else dependencies[#dependencies + 1] = dependency; by_id[dependency.id] = #dependencies end
-    end
-    for _, dependency in ipairs(self.batch_entries or {}) do include(dependency) end
+    if self.batch_entries then return self.batch_native, nil end
     local root_args = shallow_copy(entry.data)
     root_args.id, root_args.meta = entry.id, entry.meta
     root_args.parameters = requirement_plan.install_parameters
     local root, root_err = M.build_dependency_entry(root_args)
     if not root then return nil, root_err end
-    include(root)
+    local dependencies = {root}
     local bindings, bindings_err = self:plan_binding_dependencies(requirement_plan.requirements, root)
-    if bindings_err then return nil, bindings_err end
+    if not bindings then return nil, bindings_err end
     for _, binding in ipairs(bindings) do
         local child, child_err = M.build_dependency_entry(binding)
         if not child then return nil, child_err end
-        local explicit = false
-        for _, entry in ipairs(self.batch_entries or {}) do
-            if entry.data.component == child.data.component then explicit = true; break end
-        end
-        if not explicit then include(child) end
-    end
-    if self.batch_entries then
-        self.batch_entries = dependencies
-        return self.batch_native, nil
+        dependencies[#dependencies + 1] = child
     end
     return self:preview_dependencies(dependencies)
 end
 
+function M.same_binding_parameters(a, b)
+    a, b = a or {}, b or {}
+    if #a ~= #b then return false end
+    local values = {}
+    for _, parameter in ipairs(a) do values[parameter.name] = parameter.value end
+    for _, parameter in ipairs(b) do
+        if not M.parameter_values_equal(values[parameter.name], parameter.value) then return false end
+    end
+    return true
+end
+
+-- Resolve child ownership once for the native preview and governance apply.
+-- Explicit entries win. Shared inferred entries must agree and are staged once.
 local function plan_batch_inputs(instance, inputs, args)
-    local plans, payload, applicable = {}, {}, true
+    local plans, payload, entries, ids, inferred, applicable = {}, {}, {}, {}, {}, true
+    instance.batch_components = {}
+    for _, input in ipairs(inputs) do
+        instance.batch_components[trim(input.component)] = true
+    end
     for _, input in ipairs(inputs) do
         local plan, plan_err = instance:plan_install(input)
         if not plan then return nil, plan_err end
         plans[#plans + 1], payload[#payload + 1] = plan, plan.install_payload
+        local entry, entry_err = M.build_dependency_entry(plan.install_payload)
+        if not entry then return nil, entry_err end
+        entries[#entries + 1], ids[entry.id] = entry, true
         if not plan.applicable then applicable = false end
+    end
+    for _, plan in ipairs(plans) do
+        local selected = {}
+        for _, binding in ipairs(plan.binding_dependencies) do
+            local entry, entry_err = M.build_dependency_entry(binding)
+            if not entry then return nil, entry_err end
+            local component = entry.data.component
+            local previous = inferred[component]
+            if previous then
+                if not M.same_binding_parameters(previous.data.parameters, entry.data.parameters) then
+                    return nil, err("CONFLICT", "inferred dependency bindings disagree for " .. component)
+                end
+            else
+                if ids[entry.id] then return nil, err("CONFLICT", "duplicate dependency id: " .. entry.id) end
+                entries[#entries + 1], ids[entry.id], inferred[component] = entry, true, entry
+                selected[#selected + 1] = binding
+            end
+        end
+        plan.binding_dependencies = selected
     end
     return {plans = plans, applicable = applicable,
         install_payload = {dependencies = payload, run_migrations = args.run_migrations,
-            migration_policy = args.migration_policy}}, nil
+            migration_policy = args.migration_policy}}, nil, entries
 end
 
 local function native_requirement_diagnostics(native_err)
@@ -2748,10 +2849,9 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
         -- before linking the new release for the comparison.
         self.native_ownership, self.native_modules, self.native_resources, self.native_entries = nil, nil, nil, nil
         self.batch_entries = upgrade
-        self.upgrade_diagnostics = {component = root, requirements = diagnostics, error = new_err}
-        local draft, draft_err = plan_batch_inputs(self, inputs, batch_args)
-        local configured = self.batch_entries
-        self.batch_entries, self.upgrade_diagnostics = nil, nil
+        self.batch_diagnostics, self.batch_diagnostic_error = diagnostics, new_err
+        local draft, draft_err, configured = plan_batch_inputs(self, inputs, batch_args)
+        self.batch_entries, self.batch_diagnostics, self.batch_diagnostic_error = nil, nil, nil
         if not draft or not draft.applicable then return nil, draft_err, draft end
         local linked = {}
         for _, dependency in ipairs(configured) do
@@ -2849,10 +2949,18 @@ function Planner:plan_batch(args)
         if not destination then return nil, destination_err end
         local entry, entry_err = M.build_dependency_entry(destination)
         if not entry then return nil, entry_err end
-        if ids[entry.id] or components[entry.data.component] then
-            return nil, err("CONFLICT", "dependencies[" .. index .. "] duplicates component " .. entry.data.component .. " or dependency id " .. entry.id)
+        local component = entry.data.component
+        if components[component] then
+            return nil, err("CONFLICT", "dependencies[" .. index .. "] duplicates component " .. component, {
+                item = index, component = component, first_item = components[component],
+            })
         end
-        ids[entry.id], components[entry.data.component] = true, true
+        if ids[entry.id] then
+            return nil, err("CONFLICT", "dependencies[" .. index .. "] duplicates dependency id " .. entry.id, {
+                item = index, id = entry.id, first_item = ids[entry.id],
+            })
+        end
+        ids[entry.id], components[component] = index, index
         entries[#entries + 1], inputs[#inputs + 1] = entry, destination
     end
     local ready, prepare_err, draft = self:prepare_deployment_upgrade(inputs, entries, args)
@@ -2860,7 +2968,8 @@ function Planner:plan_batch(args)
     self.batch_entries, self.batch_native = entries, nil
     local native, native_err = self:preview_dependencies(entries)
     if not native then
-        if not native_requirement_diagnostics(native_err) then
+        local diagnostics = native_requirement_diagnostics(native_err)
+        if not diagnostics then
             self.batch_entries = nil
             return nil, native_err
         end
@@ -2868,18 +2977,23 @@ function Planner:plan_batch(args)
         -- Reuse normal requirement planning without fabricating a native plan;
         -- unresolved inputs return a blocked batch. Complete inputs still need
         -- the combined native preview before any applicable result is returned.
-        local draft, draft_err = plan_batch_inputs(self, inputs, args)
+        self.batch_diagnostics, self.batch_diagnostic_error = diagnostics, native_err
+        local draft, draft_err, configured = plan_batch_inputs(self, inputs, args)
+        self.batch_diagnostics, self.batch_diagnostic_error = nil, nil
         if not draft or not draft.applicable then
             self.batch_entries, self.batch_native = nil, nil
             return draft, draft_err
         end
-        native, native_err = self:preview_dependencies(self.batch_entries)
+        native, native_err = self:preview_dependencies(configured)
         if not native then self.batch_entries = nil; return nil, native_err end
     end
     self.batch_native = native
-    local result, plan_err = plan_batch_inputs(self, inputs, args)
-    if not result then self.batch_entries, self.batch_native = nil, nil; return nil, plan_err end
-    native, native_err = self:preview_dependencies(self.batch_entries)
+    local result, plan_err, configured = plan_batch_inputs(self, inputs, args)
+    if not result or not result.applicable then
+        self.batch_entries, self.batch_native = nil, nil
+        return result, plan_err
+    end
+    native, native_err = self:preview_dependencies(configured)
     self.batch_entries, self.batch_native = nil, nil
     if not native then return nil, native_err end
     if self.upgrade_selection then
@@ -2893,7 +3007,7 @@ function Planner:plan_batch(args)
     return result, nil
 end
 
-local function merge_native_requirements(graph, diagnostics)
+local function merge_native_requirements(graph, diagnostics, partial)
     for _, diagnostic in ipairs(diagnostics or {}) do
         if type(diagnostic) ~= "table" then return false end
         local owner, requirement, owner_length = nil, nil, 0
@@ -2925,17 +3039,19 @@ local function merge_native_requirements(graph, diagnostics)
                 end
             end
         end
-        if not owner then return false end
-        local merged, replaced = {}, false
-        for _, existing in ipairs(owner.requirements or {}) do
-            if requirement_id(owner, existing) == diagnostic.requirement then
-                merged[#merged + 1], replaced = requirement, true
-            else
-                merged[#merged + 1] = existing
+        if not owner and not partial then return false end
+        if owner then
+            local merged, replaced = {}, false
+            for _, existing in ipairs(owner.requirements or {}) do
+                if requirement_id(owner, existing) == diagnostic.requirement then
+                    merged[#merged + 1], replaced = requirement, true
+                else
+                    merged[#merged + 1] = existing
+                end
             end
+            if not replaced then merged[#merged + 1] = requirement end
+            owner.requirements = merged
         end
-        if not replaced then merged[#merged + 1] = requirement end
-        owner.requirements = merged
     end
     return true
 end
@@ -2953,20 +3069,34 @@ function Planner:plan_single_deployment(args)
     plan.install_payload = shallow_copy(plan.install_payload)
     plan.install_payload.requirement_bindings = args.requirement_bindings or {}
     plan.retained_dependencies = {}
-    local by_name, missing = {}, {}
+    plan.requirements = shallow_copy(plan.requirements)
+    plan.parameter_values = shallow_copy(plan.parameter_values)
+    local by_name = {}
     for i, row in ipairs(plan.requirements) do by_name[row.parameter_name] = i end
-    for _, id in ipairs(plan.missing_requirements) do missing[id] = true end
     for i = 2, #batch.plans do
         local child = batch.plans[i]
         table.insert(plan.retained_dependencies, child.install_payload)
-        for _, row in ipairs(child.requirements) do
-            if row.missing and not missing[row.parameter_name] then
-                local id = row.parameter_name
-                missing[id] = true
-                plan.requirements[by_name[id] or (#plan.requirements + 1)] = row
-                table.insert(plan.missing_requirements, id)
+        local route
+        for _, node in ipairs(plan.graph) do
+            if node.module == child.dependency.component then route = node; break end
+        end
+        for _, child_row in ipairs(child.requirements) do
+            local id = child_row.parameter_name
+            if not by_name[id] or not child_row.transitive then
+                local row = shallow_copy(child_row)
+                row.transitive = true
+                row.depth = (route and route.depth or 1) + row.depth
+                row.dependency_path = route
+                    and (route.path .. child_row.dependency_path:sub(#child.dependency.component + 1))
+                    or (plan.dependency.component .. " > " .. child_row.dependency_path)
+                local index = by_name[id] or (#plan.requirements + 1)
+                by_name[id], plan.requirements[index], plan.parameter_values[id] = index, row, row.value
             end
         end
+    end
+    plan.missing_requirements = {}
+    for _, row in ipairs(plan.requirements) do
+        if row.missing then table.insert(plan.missing_requirements, row.parameter_name) end
     end
     plan.requirement_count = #plan.requirements
     return plan, nil, batch
@@ -2977,6 +3107,7 @@ function Planner:plan_install(args)
     if not self.batch_entries then
         self.native_ownership, self.native_modules, self.native_resources, self.native_entries = nil, nil, nil, nil
         self.upgrade_snapshot, self.upgrade_parameters, self.upgrade_selection = nil, nil, nil
+        self.batch_components = nil
     end
     if args.dependencies ~= nil then return self:plan_batch(args) end
     local planned_args, dest_err = self:resolve_dependency_destination_args(args)
@@ -3001,10 +3132,8 @@ function Planner:plan_install(args)
         dependency_id = entry.id,
     })
     if not graph then return nil, graph_err end
-    local diagnostics = self.upgrade_diagnostics
-    if diagnostics and diagnostics.component == data.component
-        and not merge_native_requirements(graph, diagnostics.requirements) then
-        return nil, diagnostics.error
+    if self.batch_diagnostics and not merge_native_requirements(graph, self.batch_diagnostics, true) then
+        return nil, self.batch_diagnostic_error
     end
 
     local target_err = validate_parameter_targets(graph, data.parameters or {})
@@ -3039,13 +3168,13 @@ function Planner:plan_install(args)
             if not merge_native_requirements(graph, details.requirements) then return nil, native_err end
             req_plan, req_err = self:plan_requirements(graph, supplied)
             if not req_plan then return nil, req_err end
-            if #req_plan.missing == 0 then
+            if req_plan.applicable then
                 native_plan, native_err = self:preview_install(entry, req_plan)
                 if native_err then return nil, native_err end
             end
         end
         if not native_plan then
-            if #req_plan.missing == 0 then return nil, native_err end
+            if req_plan.applicable then return nil, native_err end
             native_resolution_error = {kind = native_err:kind(), message = native_err:message(), details = details}
         end
     end
@@ -3061,15 +3190,20 @@ function Planner:plan_install(args)
         req_plan, req_err = self:plan_requirements(graph, supplied)
         if not req_plan then return nil, req_err end
     end
-    local declared = {}
-    for _, node in ipairs(graph) do
-        for _, requirement in ipairs(node.requirements or {}) do
-            declared[requirement_id(node, requirement)] = true
+    -- A native refusal lists unresolved declarations only. Keep reviewed
+    -- values for other declarations until the combined preview can link the
+    -- package and resolve its complete requirement list.
+    if not self.batch_diagnostics and not native_resolution_error then
+        local declared = {}
+        for _, node in ipairs(graph) do
+            for _, requirement in ipairs(node.requirements or {}) do
+                declared[requirement_id(node, requirement)] = true
+            end
         end
-    end
-    for _, binding in ipairs(reviewed) do
-        if not declared[binding.name] then
-            return nil, err("BAD_REQUEST", "reviewed binding must name one resolved requirement: " .. binding.name)
+        for _, binding in ipairs(reviewed) do
+            if not declared[binding.name] then
+                return nil, err("BAD_REQUEST", "reviewed binding must name one resolved requirement: " .. binding.name)
+            end
         end
     end
     local bindings, bindings_err = self:plan_binding_dependencies(req_plan.requirements, entry)
@@ -3084,7 +3218,7 @@ function Planner:plan_install(args)
         requirements = req_plan.requirements,
         requirement_count = req_plan.count,
         missing_requirements = req_plan.missing,
-        applicable = #req_plan.missing == 0,
+        applicable = req_plan.applicable,
         parameter_values = req_plan.values,
         recommended_parameters = req_plan.parameters,
         binding_dependencies = bindings,
@@ -3094,6 +3228,7 @@ function Planner:plan_install(args)
             namespace = M.dependency_summary(entry).namespace,
             component = data.component,
             version = data.version,
+            meta = deep_copy(planned_args.meta),
             parameters = req_plan.install_parameters,
             requirement_bindings = reviewed,
             migration_policy = M.migration_policy_for(planned_args),

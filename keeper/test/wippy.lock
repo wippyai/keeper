@@ -2,6 +2,8 @@ directories:
     modules: .wippy
     src: .
 modules:
+    - name: keeper/contract-profile
+      version: 1.0.0
     - name: keeper/defaults-fixture
       version: 1.0.0
     - name: keeper/empty-fixture

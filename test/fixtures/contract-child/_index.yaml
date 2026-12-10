@@ -1,0 +1,70 @@
+version: "1.0"
+namespace: keeper.contract-child
+entries:
+  - name: definition
+    kind: ns.definition
+  - name: server
+    kind: ns.requirement
+    targets: [{entry: keeper.contract-child:resolved, path: .server}]
+  - name: settings
+    kind: ns.requirement
+    meta: {value_type: object}
+    targets: [{entry: keeper.contract-child:resolved, path: .settings}]
+  - name: items
+    kind: ns.requirement
+    meta: {value_type: array}
+    targets: [{entry: keeper.contract-child:resolved, path: .items}]
+  - name: text
+    kind: ns.requirement
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .text}]
+  - name: mode
+    kind: ns.requirement
+    default: package-default
+    targets: [{entry: keeper.contract-child:resolved, path: .mode}]
+  - name: control_router
+    kind: ns.requirement
+    meta: {value_kind: http.router}
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .control_router}]
+  - name: secret
+    kind: ns.requirement
+    meta: {secret: true}
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .secret}]
+  - name: wrong
+    kind: ns.requirement
+    meta: {value_kind: http.router}
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .wrong}]
+  - name: literal
+    kind: ns.requirement
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .literal}]
+  - name: source_secret
+    kind: ns.requirement
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .source_secret}]
+  - name: future
+    kind: ns.requirement
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .future}]
+  - name: scope
+    kind: ns.requirement
+    meta: {value_kind: security.scope}
+    default: ""
+    targets: [{entry: keeper.contract-child:resolved, path: .scope}]
+  - name: resolved
+    kind: registry.entry
+    server: placeholder
+    settings: placeholder
+    items: placeholder
+    text: placeholder
+    mode: placeholder
+    control_router: placeholder
+    secret: placeholder
+    wrong: placeholder
+    literal: placeholder
+    source_secret: placeholder
+    future: placeholder
+    scope: placeholder
