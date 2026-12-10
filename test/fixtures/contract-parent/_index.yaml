@@ -1,0 +1,9 @@
+version: "1.0"
+namespace: keeper.contract-parent
+entries:
+  - name: definition
+    kind: ns.definition
+  - name: child
+    kind: ns.dependency
+    component: keeper/contract-child
+    version: "*"

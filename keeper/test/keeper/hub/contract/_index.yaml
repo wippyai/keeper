@@ -1,0 +1,72 @@
+version: "1.0"
+namespace: app.hub_contract
+entries:
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub_install_contract
+    source: file://test.lua
+    method: define_tests
+    modules: [registry, json, http_client, sql, security, funcs]
+    imports:
+      test: wippy.test:test
+      planner: keeper.hub:planner
+      service: keeper.hub:service
+      dependencies: keeper.hub.tools:dependencies
+      gov_consts: keeper.gov:consts
+      api_test: keeper.tests:api_test
+    pool:
+      size: 1
+
+  - name: token_storage
+    kind: store.memory
+    lifecycle:
+      auto_start: true
+
+  - name: tokens
+    kind: security.token_store
+    store: token_storage
+
+  - name: router
+    kind: http.router
+    meta: {server: "app:gateway", comment: Authenticated install contract tests}
+    prefix: /hub-contract
+    middleware: [token_auth]
+    options:
+      token_store: app.hub_contract:tokens
+
+  - name: allow
+    kind: security.policy
+    policy:
+      resources: '*'
+      actions: '*'
+      effect: allow
+
+  - name: plan_endpoint
+    kind: http.endpoint
+    meta: {router: app.hub_contract:router}
+    method: POST
+    func: keeper.hub.api:plan_install
+    path: /plan
+
+  - name: install_endpoint
+    kind: http.endpoint
+    meta: {router: app.hub_contract:router}
+    method: POST
+    func: keeper.hub.api:install_dependency
+    path: /install
+
+  - name: profile
+    kind: ns.dependency
+    component: keeper/contract-profile
+    version: "*"
+    parameters:
+      - {name: "keeper.contract-profile:server", value: "app:gateway"}
+      - {name: "keeper.contract-profile:control_router", value: "app:api"}
+      - {name: "keeper.contract-profile:wrong", value: "app:gateway"}
+      - {name: "keeper.contract-profile:literal", value: "unresolved:literal"}
+      - {name: "keeper.contract-profile:secret", value: "app:gateway"}
+      - {name: "keeper.contract-profile:source_secret", value: "app:gateway"}
+      - {name: "keeper.contract-profile:future", value: "keeper.contract-child:resolved"}
+      - {name: "keeper.contract-profile:scope", value: "app.security:admin"}

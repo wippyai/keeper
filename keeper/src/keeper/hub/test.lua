@@ -6388,6 +6388,10 @@ local function define_tests()
                             dependencies = {{ org = "acme", name = "knowledge", version = "v1.0.0" }},
                             requirements = {},
                         }},
+                        ["acme/peer"] = {{
+                            version = "v1.0.0",
+                            dependencies = {{org = "acme", name = "knowledge", version = "v1.0.0"}},
+                        }},
                         ["acme/knowledge"] = {{
                             version = "v1.0.0",
                             requirements = {
@@ -6455,6 +6459,26 @@ local function define_tests()
                 test.not_nil(result)
                 test.eq(state.publish_calls, 1)
                 test.eq(#state.last_changeset, 2)
+            end)
+
+            it("rejects conflicting inferred child bindings during batch planning", function()
+                local svc, state = setup()
+                local request = {migration_policy = "none", dependencies = {
+                    {component = "acme/engine", requirement_bindings = {
+                        {name = "acme.knowledge:api_router", value = "app:first"},
+                    }},
+                    {component = "acme/peer", requirement_bindings = {
+                        {name = "acme.knowledge:api_router", value = "app:second"},
+                    }},
+                }}
+                local plan, plan_err = svc:plan_install(request)
+                test.is_nil(plan)
+                test.eq(err_code(plan_err), "CONFLICT")
+                test.contains(err_message(plan_err), "inferred dependency bindings disagree for acme/knowledge")
+                local result, install_err = svc:install(request)
+                test.is_nil(result)
+                test.eq(err_message(install_err), err_message(plan_err))
+                test.eq(state.publish_calls or 0, 0)
             end)
 
             it("returns registry observer failures as install warnings", function()
@@ -6798,6 +6822,22 @@ local function define_tests()
                 test.eq(find_parameter(retained[view].parameters, "acme.view:layout").value, "New layout")
             end)
 
+            it("returns an invalid retained binding under the child that owns it", function()
+                local pl = deployment_upgrade_fixture()
+                local plan, plan_err = pl:plan_install({
+                    component = app, version = ">=2.0.0", migration_policy = "none",
+                    requirement_bindings = {{name = "acme.view:title", value = {"invalid"}}},
+                })
+                test.is_nil(plan_err)
+                test.is_false(plan.applicable)
+                local row = find_requirement(plan, "acme.view:title")
+                test.not_nil(row)
+                test.eq(row.module, view)
+                test.is_true(row.transitive)
+                test.is_true(row.invalid)
+                test.eq(row.value[1], "invalid")
+            end)
+
             it("dry-runs a single application upgrade with every retained patch and no publish", function()
                 local _, svc, gov = deployment_upgrade_fixture()
                 local result, install_err = svc:install({
@@ -6863,6 +6903,17 @@ local function define_tests()
                 local replay, replay_err = pl:plan_install(deep_copy(plan.install_payload))
                 test.is_nil(replay_err)
                 test.is_true(planner.parameter_values_equal(replay.retained_dependencies, plan.retained_dependencies))
+                for id, value in pairs({["acme.view:title"] = "Reviewed title", ["acme.view:layout"] = "New layout"}) do
+                    for _, planned in ipairs({plan, replay}) do
+                        local row = find_requirement(planned, id)
+                        test.not_nil(row)
+                        test.eq(row.value, value)
+                        test.eq(row.module, view)
+                        test.is_true(row.transitive)
+                        test.is_false(row.missing)
+                        test.eq(planned.parameter_values[id], value)
+                    end
+                end
 
                 local result, install_err = svc:install(deep_copy(plan.install_payload))
                 test.is_nil(install_err)
@@ -7226,7 +7277,6 @@ local function define_tests()
                 local governance_state = ({}) :: any
                 local svc = hub.new({
                     registry = fake_registry({}),
-                    planner = no_requirements_planner(),
                     governance = fake_governance(governance_state),
                 }) :: any
 
