@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MPL-2.0
+local funcs = require("funcs")
 local hub_sdk = require("hub")
 local json = require("json")
 local llm = require("llm")
@@ -69,6 +71,7 @@ M.DEFAULT_MAX_TOKENS = 2000
 M.DEFAULT_CONTENT_LIMIT = 60000
 M.DEFAULT_MAX_MODULES = 40
 M.DEFAULT_TIME_BUDGET_MS = 120000
+local SCAN_WORKER = "keeper.hub:security_scan_worker"
 
 local STATUS_RANK = {
     clean = 0,
@@ -615,6 +618,19 @@ function Scanner:scan(args: unknown): (unknown?, unknown?)
                     "The scan reached the configured time budget before reviewing this module."),
             }))
         else
+            if scanned == 0 and type(self.llm.resolve_model) == "function" then
+                local model, model_err = self.llm.resolve_model(self.model)
+                if not model then
+                    if errors.is(model_err, errors.NOT_FOUND) or errors.is(model_err, errors.UNAVAILABLE) then
+                        return nil, errors.new({
+                            kind = errors.UNAVAILABLE,
+                            message = "No security scan model is available for " .. self.model .. ".",
+                            details = { code = "UNAVAILABLE" },
+                        })
+                    end
+                    return nil, model_err
+                end
+            end
             scanned = scanned + 1
             local artifact, artifact_err = self:inspect_module(node)
             if not artifact then
@@ -639,9 +655,43 @@ function Scanner:scan(args: unknown): (unknown?, unknown?)
     }, nil
 end
 
-function M.scan(args)
+function M.run_worker(args)
     local scanner = M.new() :: any
     return scanner:scan(args)
+end
+
+function M.scan(args, opts)
+    opts = opts or {}
+    local budget_ms = opts.time_budget_ms or M.DEFAULT_TIME_BUDGET_MS
+    local executor = opts.executor or funcs.new()
+    local timer = time.timer(tostring(budget_ms) .. "ms")
+    local deadline = timer:channel()
+
+    local future, start_err = executor:async(SCAN_WORKER, args)
+    if not future then
+        timer:stop()
+        return nil, start_err
+    end
+
+    local response = future:response()
+    local selected = channel.select({ response:case_receive(), deadline:case_receive() })
+    timer:stop()
+
+    if selected.channel == deadline then
+        future:cancel()
+        return nil, errors.new({
+            kind = errors.TIMEOUT,
+            message = "Security scan timed out after " .. tostring(budget_ms / 1000) .. " seconds.",
+            details = { code = "TIMEOUT" },
+        })
+    end
+
+    local payload, worker_err = future:result()
+    if worker_err then return nil, worker_err end
+    if not payload then
+        return nil, errors.new({ kind = errors.INTERNAL, message = "Security scan worker returned no result." })
+    end
+    return payload:data()
 end
 
 M._build_user_prompt = build_user_prompt

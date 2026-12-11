@@ -181,6 +181,12 @@ entries:
     kind: db.sql.sqlite
     file: ":memory:"
 
+  - name: hub_scan_slow_worker
+    kind: function.lua
+    source: file://hub_scan_slow_worker.lua
+    modules: [time]
+    method: run
+
   - name: mcp_context_tool
     kind: function.lua
     meta:

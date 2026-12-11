@@ -1,4 +1,7 @@
+-- SPDX-License-Identifier: MPL-2.0
 local test = require("test")
+local funcs = require("funcs")
+local time = require("time")
 local hub = require("hub_service")
 local planner = require("planner")
 local requirement_fill = require("requirement_fill")
@@ -8338,6 +8341,41 @@ local function define_tests()
         end)
 
         describe("security scan API", function()
+            it("reports an unavailable scan model on an unconfigured host", function()
+                local out, err = security_scan.scan({ component = "keeper/empty-fixture", version = "1.0.0" })
+
+                test.is_nil(out)
+                test.eq(err_code(err), "UNAVAILABLE")
+                test.contains(err_message(err), "class:scan-unconfigured")
+                test.eq(api_http.encoded_response(out, err).status, 503)
+            end)
+
+            it("cancels a scan whose worker exceeds the deadline", function()
+                local future
+                local executor = {
+                    async = function(_, _id, body)
+                        future = funcs.async("app:hub_scan_slow_worker", body)
+                        return future, nil
+                    end,
+                }
+                local out, err = (security_scan.scan :: any)({ component = "keeper/empty-fixture", version = "1.0.0" }, {
+                    executor = executor,
+                    time_budget_ms = 25,
+                })
+
+                test.is_nil(out)
+                test.eq(err_code(err), "TIMEOUT")
+                test.contains(err_message(err), "Security scan timed out")
+                test.eq(api_http.encoded_response(out, err).status, 504)
+                test.is_true(future:is_canceled())
+                local response = future:response()
+                local ready = channel.select({ response:case_receive(), time.after("1s"):case_receive() })
+                test.eq(ready.channel, response)
+                local result, cancel_err = future:result()
+                test.is_nil(result)
+                test.not_nil(cancel_err)
+            end)
+
             it("requires an authenticated admin actor", function()
                 local res, err = http_client.post(api_test.endpoint("/api/keeper/hub/scan"), {
                     headers = { ["Content-Type"] = "application/json" },

@@ -1,4 +1,6 @@
 version: "1.0"
+override:
+  "keeper.config:hub_security_scan_model:default": class:scan-unconfigured
 workspace:
   replacements:
     keeper/keeper: ..
