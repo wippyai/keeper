@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: app
 
@@ -34,6 +35,19 @@ entries:
       comment: Test authenticated API router
       server: gateway
     prefix: /api
+    middleware: [token_auth]
+    options:
+      token_store: app:hub_scan_tokens
+
+  - name: hub_scan_state
+    kind: store.memory
+    lifecycle:
+      auto_start: true
+
+  - name: hub_scan_tokens
+    kind: security.token_store
+    store: hub_scan_state
+    default_expiration: 10m
 
   - name: dep.userspace.uploads
     kind: ns.dependency

@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 override:
-  "keeper.config:hub_security_scan_model:default": class:scan-unconfigured
+  "keeper.config:hub_security_scan_model:default": class:hub-scan-fixture
 workspace:
   replacements:
     keeper/keeper: ..

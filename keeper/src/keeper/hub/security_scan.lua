@@ -98,9 +98,31 @@ local SYSTEM_PROMPT = table.concat({
     "- warning: risky behavior requiring operator review.",
     "- info: noteworthy but low-risk context.",
     "",
-    "OUTPUT: a single JSON object, no markdown, no prose. Shape:",
-    '{"status":"clean|warnings|critical","summary":"short sentence","findings":[{"severity":"info|warning|critical","title":"short","detail":"optional","location":"entry id or kind"}]}',
 }, "\n")
+
+local REVIEW_SCHEMA = {
+    type = "object",
+    additionalProperties = false,
+    properties = {
+        status = { type = "string", enum = { "clean", "warnings", "critical" } },
+        summary = { type = "string", description = "A short sentence summarizing the review." },
+        findings = {
+            type = "array",
+            items = {
+                type = "object",
+                additionalProperties = false,
+                properties = {
+                    severity = { type = "string", enum = { "info", "warning", "critical" } },
+                    title = { type = "string" },
+                    detail = { type = { "string", "null" } },
+                    location = { type = { "string", "null" }, description = "The entry ID or kind, if known." },
+                },
+                required = { "severity", "title", "detail", "location" },
+            },
+        },
+    },
+    required = { "status", "summary", "findings" },
+}
 
 local function trim(value: unknown): string
     return string.match(tostring(value or ""), "^%s*(.-)%s*$") or ""
@@ -131,12 +153,6 @@ local function encode(value: unknown): string
     local ok, result = pcall(function() return json.encode(value) end)
     if ok and result then return tostring(result) end
     return tostring(value or "")
-end
-
-local function decode(text: unknown)
-    local ok, result, err = pcall(function() return json.decode(text) end)
-    if ok then return result :: unknown, err :: unknown end
-    return nil, result :: unknown
 end
 
 local function normalize_severity(value: unknown): string
@@ -359,11 +375,12 @@ local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChu
     return table.concat(lines, "\n")
 end
 
-local function module_result(node, status, summary, findings)
+local function module_result(node, status, summary, findings, outcome_code: string?)
     return {
         module = tostring(node.module or ""),
         version = trim(node.version) ~= "" and tostring(node.version) or nil,
         status = status,
+        outcome_code = outcome_code,
         summary = summary,
         findings = findings or {},
     }
@@ -520,7 +537,7 @@ local function append_findings(out: { ScanFinding }, seen: { [string]: boolean }
 end
 
 function Scanner:review_module(node: ScanNode, artifact: ScanArtifact)
-    if not self.llm or type(self.llm.generate) ~= "function" then
+    if not self.llm or type(self.llm.structured_output) ~= "function" then
         return module_result(node, "error", "Security review unavailable.", {
             error_finding(node.module, node.version, "Security review unavailable",
                 "No LLM model interface is configured for Keeper Hub security scans."),
@@ -542,11 +559,11 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact)
         p:add_system(SYSTEM_PROMPT)
         p:add_user(build_user_prompt(node, tree, chunk, entry_count))
 
-        local resp, err = self.llm.generate(p, {
+        local resp, err = self.llm.structured_output(REVIEW_SCHEMA, p, {
             model = self.model,
             max_tokens = self.max_tokens,
         })
-        if err or not resp or trim(resp.result) == "" then
+        if err or not resp then
             return module_result(node, "error", "Security review unavailable.", {
                 error_finding(node.module, node.version, "Security review unavailable",
                     "The LLM reviewer could not complete chunk " .. tostring(chunk.index) .. " of "
@@ -555,24 +572,22 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact)
             })
         end
 
-        local decoded, decode_err = decode(resp.result)
-        if type(decoded) ~= "table" then
+        if type(resp.result) ~= "table" then
             return module_result(node, "error", "Security review response was invalid.", {
                 error_finding(node.module, node.version, "Security review response invalid",
-                    "The LLM reviewer returned non-JSON or malformed JSON for chunk "
-                        .. tostring(chunk.index) .. " of " .. tostring(chunk.total) .. ": "
-                        .. tostring(decode_err or "decode failed"),
+                    "The LLM reviewer returned invalid structured output for chunk "
+                        .. tostring(chunk.index) .. " of " .. tostring(chunk.total) .. ".",
                     node.module),
             })
         end
 
-        local decoded_map = decoded :: { [string]: unknown }
-        append_findings(findings, seen, decoded_map.findings, node)
-        local chunk_status = normalize_status(decoded_map.status, findings)
+        local review = resp.result :: { [string]: unknown }
+        append_findings(findings, seen, review.findings, node)
+        local chunk_status = normalize_status(review.status, findings)
         if (STATUS_RANK[chunk_status] or 0) > (STATUS_RANK[declared_status] or 0) then
             declared_status = chunk_status
         end
-        local summary = trim(decoded_map.summary)
+        local summary = trim(review.summary)
         if summary ~= "" then table.insert(summaries, summary) end
     end
 
@@ -616,7 +631,7 @@ function Scanner:scan(args: unknown): (unknown?, unknown?)
             table.insert(modules, module_result(node, "error", "Security review skipped by time budget.", {
                 error_finding(node.module, node.version, "Security review timed out",
                     "The scan reached the configured time budget before reviewing this module."),
-            }))
+            }, "TIMEOUT"))
         else
             if scanned == 0 and type(self.llm.resolve_model) == "function" then
                 local model, model_err = self.llm.resolve_model(self.model)
