@@ -31,7 +31,9 @@ local function handler()
     -- Raw tokens are not recoverable after creation; expose the hash as token_id
     -- for revoke and a short display prefix for the UI.
     local masked = {}
+    local active_count = 0
     for _, t in ipairs(tokens or {}) do
+        if t.active then active_count = active_count + 1 end
         local token_id = t.token_hash
         table.insert(masked, {
             token = token_id and (token_id:sub(1, 8) .. "...") or "",
@@ -47,13 +49,14 @@ local function handler()
             created_at = t.created_at,
             expires_at = t.expires_at,
             revoked = t.revoked,
+            active = t.active,
             revoked_at = t.revoked_at,
             revoked_by = t.revoked_by,
         })
     end
 
     res:set_status(http.STATUS.OK)
-    res:write_json({ success = true, tokens = masked, count = #masked })
+    res:write_json({ success = true, tokens = masked, count = #masked, active_count = active_count })
 end
 
 return { handler = handler }
