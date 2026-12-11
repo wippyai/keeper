@@ -18,6 +18,13 @@ entries:
       comment: Read-only dependency preview with one bounded recomputation after native stale-base refusal.
     source: file://native_preview.lua
 
+  - name: consumer_uses
+    kind: library.lua
+    meta:
+      private: true
+      comment: Compatibility check for declared consumer uses in Hub installs.
+    source: file://consumer_uses.lua
+
   # keeper.hub:planner
   - name: planner
     kind: library.lua
@@ -32,6 +39,7 @@ entries:
       gov_consts: keeper.gov:consts
       ownership: keeper.hub:ownership
       native_preview: keeper.hub:native_preview
+      consumer_uses: keeper.hub:consumer_uses
 
   # keeper.hub:service
   - name: service
@@ -50,6 +58,7 @@ entries:
       bootloader: wippy.bootloader:bootloader
       bootloader_registry: wippy.bootloader:bootloader_registry
       gov_consts: keeper.gov:consts
+      consumer_uses: keeper.hub:consumer_uses
       governance: keeper.state.publish:governance
       materialize: keeper.state.persist:materialize
       planner: keeper.hub:planner
@@ -86,6 +95,7 @@ entries:
       - http_client
       - json
       - sql
+      - time
     imports:
       api_test: keeper.tests:api_test
       api_http: keeper.hub.api:http
@@ -93,6 +103,7 @@ entries:
       hub_dependencies_tool: keeper.hub.tools:dependencies
       hub_migrations_tool: keeper.hub.tools:migrations
       hub_service: keeper.hub:service
+      consumer_uses: keeper.hub:consumer_uses
       planner: keeper.hub:planner
       ownership: keeper.hub:ownership
       security_scan: keeper.hub:security_scan

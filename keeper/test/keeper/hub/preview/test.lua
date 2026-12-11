@@ -3,6 +3,8 @@ local test = require("test")
 local planner = require("planner")
 local registry = require("registry")
 local native_preview = require("native_preview")
+local gov_client = require("gov_client")
+local gov_consts = require("gov_consts")
 local new_planner = planner.new
 
 local MARKER = "app.hub_preview:concurrent"
@@ -215,6 +217,51 @@ local function define_tests()
                 test.eq(plans, 1)
             end)
         end
+    end)
+
+    describe("Hub consumer uses at governance apply", function()
+        local namespaces
+        local contract = "app.hub_preview:threads"
+        local binding = "app.hub_preview:threads_binding"
+        local target = "app.hub_preview:observe"
+        local caller = "app.hub_preview:writer"
+
+        test.before_each(function()
+            original = assert(registry.current_version())
+            namespaces = gov_consts.get_managed_namespaces()
+            assert(gov_consts.set_managed_namespaces({"app"}))
+        end)
+        test.after_each(function()
+            assert(registry.apply_version(original))
+            assert(gov_consts.set_managed_namespaces(namespaces))
+        end)
+
+        it("refuses a newly broken consumer before committing the exact native plan", function()
+            local seed = assert(registry.snapshot()):changes()
+            assert(not select(2, seed:create({id = contract, kind = "contract.definition",
+                data = {methods = {{name = "observe"}}}})))
+            assert(not select(2, seed:create({id = target, kind = "function.lua",
+                data = {source = "return {observe = function() return true end}", method = "observe"}})))
+            assert(not select(2, seed:create({id = binding, kind = "contract.binding",
+                data = {contracts = {{contract = contract, default = true, methods = {observe = target}}}}})))
+            assert(not select(2, seed:create({id = caller, kind = "registry.entry",
+                meta = {uses = {{contract = contract, method = "observe"}}}})))
+            local before = assert(seed:apply()):id()
+
+            local changeset = {{kind = gov_consts.REGISTRY_OPERATIONS.UPDATE,
+                entry = {id = binding, kind = "contract.binding",
+                    data = {contracts = {{contract = contract, default = true, methods = {}}}}}}}
+            local result, failure = gov_client.request_changes(changeset, {
+                source = "keeper.hub", validate_consumer_uses = true,
+            })
+            test.is_nil(result)
+            test.not_nil(failure)
+            test.eq(failure:details().code, "CONSUMER_USE_BROKEN")
+            test.eq(failure:details().caller_entry, caller)
+            test.eq(failure:details().symbol, contract .. "#observe")
+            test.eq(assert(registry.current_version()):id(), before)
+            test.eq(assert(registry.get(binding)).data.contracts[1].methods.observe, target)
+        end)
     end)
 end
 return {define_tests = test.run_cases(define_tests)}

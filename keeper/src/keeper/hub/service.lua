@@ -13,6 +13,7 @@ local step_runner = require("step_runner")
 local ownership = require("ownership")
 local bootloader = require("bootloader")
 local bootloader_registry = require("bootloader_registry")
+local consumer_uses = require("consumer_uses")
 
 local M = {}
 
@@ -828,9 +829,11 @@ function Service:publish_dependency_changeset(args)
         message = args.message,
         source = "keeper.hub",
         request_hil = true,
+        validate_consumer_uses = args.action == "install",
     }
     local result, publish_err = self.governance.publish(changeset, publish_options)
     if publish_err then
+        if err_code_of(publish_err) == consumer_uses.CODE then return nil, publish_err end
         return nil, err("CONFLICT", "registry publish failed: " .. tostring(publish_err), {
             action = args.action,
             entry_ids = entry_ids,
