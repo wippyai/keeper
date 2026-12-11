@@ -7,6 +7,14 @@ local function nonempty(value)
     return type(value) == "string" and value ~= ""
 end
 
+local function valid_use(use)
+    if type(use) ~= "table" or (use.optional ~= nil and type(use.optional) ~= "boolean") then return false end
+    if use["function"] ~= nil then
+        return nonempty(use["function"]) and use.contract == nil and use.method == nil
+    end
+    return nonempty(use.contract) and nonempty(use.method)
+end
+
 local function declarations(entry)
     local meta = entry and entry.meta
     local uses = type(meta) == "table" and meta.uses
@@ -15,7 +23,7 @@ end
 
 local function same_use(entry, use)
     for _, prior in ipairs(declarations(entry)) do
-        if type(prior) == "table" and prior["function"] == use["function"]
+        if valid_use(prior) and prior["function"] == use["function"]
             and prior.contract == use.contract and prior.method == use.method
             and (prior.optional == true) == (use.optional == true) then
             return true
@@ -83,8 +91,8 @@ local function resolve(entries, bindings, use)
     local methods = type(definition.data) == "table" and definition.data.methods
     for _, method in ipairs(type(methods) == "table" and methods or {}) do
         if type(method) == "table" and method.name == use.method then
-            if binding == false then return nil end
-            if not binding then return "default binding missing", definition end
+            if binding == nil then return "default binding missing", definition end
+            if type(binding) ~= "table" then return nil end
             local target = mapped_function(binding, use.method)
             if not target then return "method unmapped in " .. binding.id, binding end
             local status = function_status(entries[target])
@@ -93,14 +101,6 @@ local function resolve(entries, bindings, use)
         end
     end
     return "method missing from contract definition", definition
-end
-
-local function valid_use(use)
-    if type(use) ~= "table" or (use.optional ~= nil and type(use.optional) ~= "boolean") then return false end
-    if use["function"] ~= nil then
-        return nonempty(use["function"]) and use.contract == nil and use.method == nil
-    end
-    return nonempty(use.contract) and nonempty(use.method)
 end
 
 local function owner(entry)
