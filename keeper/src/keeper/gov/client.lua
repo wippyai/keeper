@@ -3,6 +3,7 @@ local uuid = require("uuid")
 local security = require("security")
 local logger = require("logger")
 local consts = require("gov_consts")
+local consumer_uses = require("consumer_uses")
 
 local log = logger:named("registry.client")
 
@@ -77,6 +78,9 @@ local function handle_response(response, operation_name)
         has_details   = response.details ~= nil,
         details_count = response.details and #response.details or 0,
     })
+    if type(response.details) == "table" and response.details.code == consumer_uses.CODE then
+        return nil, errors.new({kind = errors.CONFLICT, message = response.message, details = response.details})
+    end
     return nil, format_detailed_error(response)
 end
 

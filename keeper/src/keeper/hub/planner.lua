@@ -4,6 +4,7 @@ local hub_sdk = require("hub")
 local gov_consts = require("gov_consts")
 local ownership = require("ownership")
 local native_preview = require("native_preview")
+local consumer_uses = require("consumer_uses")
 
 type ServiceError = unknown
 type Parameter = { name: string, value: any }
@@ -2493,7 +2494,7 @@ function Planner:plan_binding_dependencies(requirements, root_entry)
     return bindings, nil
 end
 
-function Planner:preview_dependencies(dependencies)
+function Planner:preview_dependencies(dependencies, validate_uses)
     self.native_preview_refusal = nil
     local snapshot, snapshot_err = self.upgrade_snapshot, nil
     if not snapshot then snapshot, snapshot_err = self.registry.snapshot() end
@@ -2526,6 +2527,10 @@ function Planner:preview_dependencies(dependencies)
             desired[change.entry.id] = change.entry
             self.native_resources[change.entry.id] = change.entry.kind
         end
+    end
+    if validate_uses then
+        local uses_err = consumer_uses.check(state, plan, desired)
+        if uses_err then return nil, uses_err end
     end
     local entries = {}
     for _, row in pairs(desired) do entries[#entries + 1] = row end
@@ -2590,7 +2595,7 @@ function Planner:preview_install(entry, requirement_plan)
         self.batch_entries = dependencies
         return self.batch_native, nil
     end
-    return self:preview_dependencies(dependencies)
+    return self:preview_dependencies(dependencies, true)
 end
 
 local function plan_batch_inputs(instance, inputs, args)
@@ -2879,7 +2884,7 @@ function Planner:plan_batch(args)
     self.batch_native = native
     local result, plan_err = plan_batch_inputs(self, inputs, args)
     if not result then self.batch_entries, self.batch_native = nil, nil; return nil, plan_err end
-    native, native_err = self:preview_dependencies(self.batch_entries)
+    native, native_err = self:preview_dependencies(self.batch_entries, true)
     self.batch_entries, self.batch_native = nil, nil
     if not native then return nil, native_err end
     if self.upgrade_selection then

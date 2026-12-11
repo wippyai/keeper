@@ -12,6 +12,8 @@ local api_test = require("api_test")
 local json = require("json")
 local sql = require("sql")
 local gov_consts = require("gov_consts")
+local consumer_uses = require("consumer_uses")
+local time = require("time")
 
 local function fake_managed_governance(namespaces)
     namespaces = namespaces or {}
@@ -804,6 +806,123 @@ local function define_tests()
         after_all(function()
             local _, set_err = gov_consts.set_managed_namespaces(original_managed_namespaces)
             if set_err then error(set_err) end
+        end)
+
+        describe("declared consumer uses", function()
+            local contract = "acme.provider:threads"
+            local binding = "acme.provider:binding"
+            local target = "acme.provider:run"
+            local caller = "acme.consumer:writer"
+            local provider = {module = "acme/provider", version = "1.0.0"}
+
+            local function fixture(uses, removal)
+                local installed = {
+                    {id = contract, kind = "contract.definition", provenance = provider,
+                        data = {methods = {{name = "observe"}, {name = "await"}}}},
+                    {id = binding, kind = "contract.binding", provenance = provider,
+                        data = {contracts = {{contract = contract, default = true,
+                            methods = {observe = target, await = target}}}}},
+                    {id = target, kind = "function.lua", provenance = provider},
+                    {id = caller, kind = "library.lua", meta = {uses = uses},
+                        provenance = {module = "acme/consumer", version = "1.0.0"}},
+                }
+                local state = {version = 1, plan = function(staged)
+                    local changes = {}
+                    if removal == "binding method" then
+                        changes[1] = {op = "update", entry = {id = binding, kind = "contract.binding",
+                            registry = {owner = "acme/provider"},
+                            data = {contracts = {{contract = contract, default = true, methods = {await = target}}}}}}
+                    else
+                        changes[1] = {op = "delete", entry = {id = removal}}
+                    end
+                    if #staged == 2 then
+                        changes[2] = {op = "update", entry = {id = caller, kind = "library.lua",
+                            registry = {owner = "acme/consumer"},
+                            meta = {uses = {{contract = contract, method = "await"}}}}}
+                    end
+                    return {digest = "uses-fixture", changes = changes,
+                        resolution = {modules = {{name = "acme/provider", version = "2.0.0"},
+                            {name = "acme/consumer", version = #staged == 2 and "2.0.0" or "1.0.0"}}}}, nil
+                end}
+                return planner.new({registry = fake_registry(installed, nil, state), catalog = fake_catalog({
+                    ["acme/provider"] = {{version = "2.0.0"}},
+                    ["acme/consumer"] = {{version = "2.0.0"}},
+                })}), installed
+            end
+
+            local upgrade = {component = "acme/provider", version = "2.0.0"}
+
+            it("refuses to remove an installed consumer's default binding method", function()
+                local pl = fixture({{contract = contract, method = "observe"}}, "binding method")
+                local result, failure = pl:plan_install(upgrade)
+                test.is_nil(result)
+                local details = err_details(failure)
+                test.eq(details.code, "CONSUMER_USE_BROKEN")
+                test.eq(details.caller_entry, caller)
+                test.eq(details.provider_module, "acme/provider")
+                test.eq(details.provider_version, "2.0.0")
+                test.eq(details.symbol, contract .. "#observe")
+                test.eq(details.expected, "method mapped to a callable function")
+                test.contains(details.selected, "method unmapped")
+            end)
+
+            it("allows an undeclared consumer and a previously broken declaration", function()
+                local undeclared = fixture(nil, "binding method")
+                local old_broken = fixture({{contract = contract, method = "not_yet_available"}}, "binding method")
+                for _, pl in ipairs({undeclared, old_broken}) do
+                    local result, plan_err = pl:plan_install(upgrade)
+                    test.is_nil(plan_err)
+                    test.is_true(result.applicable)
+                end
+            end)
+
+            it("allows absent optional targets but checks an optional contract when present", function()
+                local absent = fixture({{contract = contract, method = "observe", optional = true},
+                    {["function"] = "acme.provider:optional", optional = true}}, contract)
+                local result, plan_err = absent:plan_install(upgrade)
+                test.is_nil(plan_err)
+                test.is_true(result.applicable)
+
+                local present = fixture({{contract = contract, method = "observe", optional = true}}, "binding method")
+                local refused, failure = present:plan_install(upgrade)
+                test.is_nil(refused)
+                test.eq(err_code(failure), "CONSUMER_USE_BROKEN")
+            end)
+
+            it("checks direct callable IDs and functions removed behind a binding", function()
+                for _, use in ipairs({{["function"] = target}, {contract = contract, method = "observe"}}) do
+                    local pl = fixture({use}, target)
+                    local result, failure = pl:plan_install(upgrade)
+                    test.is_nil(result)
+                    test.eq(err_code(failure), "CONSUMER_USE_BROKEN")
+                    test.contains(err_details(failure).selected, "function missing")
+                end
+            end)
+
+            it("allows a coordinated provider and consumer upgrade", function()
+                local pl = fixture({{contract = contract, method = "observe"}}, "binding method")
+                local result, plan_err = pl:plan_install({dependencies = {
+                    upgrade, {component = "acme/consumer", version = "2.0.0"},
+                }})
+                test.is_nil(plan_err)
+                test.is_true(result.applicable)
+            end)
+
+            it("measures the compatibility check over 300 entries", function()
+                local _, entries = fixture(nil, "binding method")
+                local uses = {{contract = contract, method = "await"}, {["function"] = target}}
+                for i = 5, 300 do
+                    entries[i] = {id = "acme.consumer:fixture_" .. i, kind = "registry.entry",
+                        meta = {uses = i <= 104 and uses or nil}}
+                end
+                local state = {entries = entries}
+                local plan = {changes = {{op = "update", entry = entries[2]}}}
+                local runs = 250
+                local started = time.now():unix_nano()
+                for _ = 1, runs do assert(not consumer_uses.check(state, plan)) end
+                print(string.format("Consumer uses, 300 entries and 200 declarations: %.3f ms/check",
+                    (time.now():unix_nano() - started) / (runs * 1e6)))
+            end)
         end)
 
         describe("install migration policy", function()

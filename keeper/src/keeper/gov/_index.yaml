@@ -16,6 +16,7 @@ entries:
       - logger
     imports:
       gov_consts: keeper.gov:consts
+      consumer_uses: keeper.hub:consumer_uses
     
   # keeper.gov:consts
   - name: consts
