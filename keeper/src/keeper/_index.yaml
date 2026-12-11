@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: keeper
 
@@ -413,6 +414,8 @@ entries:
       - entry: keeper.hub.security:admin_discovery
         path: ".groups +="
       - entry: keeper.hub.security:admin_call
+        path: ".groups +="
+      - entry: keeper.hub.security:admin_dependencies_write
         path: ".groups +="
       - entry: keeper.hub.security:admin_catalog
         path: ".groups +="

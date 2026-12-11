@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: keeper.hub.security
 
@@ -46,6 +47,16 @@ entries:
         - process.spawn.monitored
       effect: allow
 
+  - name: admin_dependencies_write
+    kind: security.policy
+    meta:
+      comment: Allow Keeper administrators to install and uninstall through the Hub dependency tool.
+    groups: []
+    policy:
+      resources: keeper.hub.tools:dependencies
+      actions: hub.write
+      effect: allow
+
   - name: admin_install_lock
     kind: security.policy
     meta:
@@ -81,6 +92,7 @@ entries:
         - hub.modules.search
         - hub.modules.readme
         - hub.versions.list
+        - registry.plan
         - registry.resolution.get
         - hub.auth.status
       effect: allow

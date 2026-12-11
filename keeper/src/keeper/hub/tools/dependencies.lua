@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MPL-2.0
 local security = require("security")
 local audit = require("audit")
 local hub_service = require("hub_service")
@@ -83,6 +84,9 @@ local function handler(input)
         local action = input.action or "list"
         local actor_id, actor_err
         if action == "install" or action == "uninstall" then
+            if security.can("hub.write", TOOL_ID) ~= true then
+                return nil, errors.new({kind = errors.PERMISSION_DENIED, message = "Hub dependency action requires hub.write"})
+            end
             actor_id, actor_err = helpers.current_actor_id(security)
             if not actor_id then return nil, actor_err end
         end
