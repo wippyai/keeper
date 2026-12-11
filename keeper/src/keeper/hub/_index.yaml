@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: keeper.hub
 
@@ -64,6 +65,8 @@ entries:
       comment: Read-only Hub module security reviewer for install planning
     source: file://security_scan.lua
     modules:
+      - channel
+      - funcs
       - hub
       - json
       - registry
@@ -73,7 +76,15 @@ entries:
       llm: wippy.llm:llm
       planner: keeper.hub:planner
       prompt: wippy.llm:prompt
-    
+
+  # keeper.hub:security_scan_worker
+  - name: security_scan_worker
+    kind: function.lua
+    source: file://security_scan_worker.lua
+    imports:
+      security_scan: keeper.hub:security_scan
+    method: run
+
   # keeper.hub:test
   - name: test
     kind: function.lua
@@ -83,9 +94,14 @@ entries:
       suite: hub
     source: file://test.lua
     modules:
+      - channel
+      - funcs
       - http_client
       - json
+      - security
       - sql
+      - store
+      - time
     imports:
       api_test: keeper.tests:api_test
       api_http: keeper.hub.api:http
