@@ -2,12 +2,6 @@ local http = require("http")
 local hub = require("hub")
 local api_http = require("api_http")
 
-local function tonumber_or(v, fallback)
-    if v == nil or v == "" then return fallback end
-    local n = tonumber(v)
-    return n or fallback
-end
-
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -22,8 +16,7 @@ local function handler()
         return
     end
 
-    local page = tonumber_or(req:query("page"), 1)
-    local page_size = math.min(100, tonumber_or(req:query("page_size"), 30))
+    local page, page_size = api_http.pagination(req)
 
     local result, call_err = hub.versions.list(module_ref, { page = page, page_size = page_size })
     if not result then
