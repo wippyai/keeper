@@ -165,6 +165,21 @@ function M.json_body(req)
     return M.decode_json_body(req:body())
 end
 
+-- The Hub RPC takes int32 fields. Preserve truncation of fractional query
+-- values while treating unrepresentable pages like other malformed input.
+local function page_integer(n, default)
+    local integer = math.modf(n)
+    if integer >= -2147483648 and integer <= 2147483647 then return integer end
+    return default
+end
+
+function M.pagination(req)
+    local page = req:query("page")
+    local page_size = req:query("page_size")
+    return page_integer(tonumber(page) or 1, 1),
+        page_integer(math.min(100, tonumber(page_size) or 30), 30)
+end
+
 function M.query_bool(req, name, default)
     local value = req:query(name)
     if value == nil or value == "" then return default end

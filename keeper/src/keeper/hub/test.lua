@@ -806,6 +806,29 @@ local function define_tests()
             if set_err then error(set_err) end
         end)
 
+        describe("Hub query pagination", function()
+            local function check(query, expected_page, expected_size)
+                local page, size = api_http.pagination({
+                    query = function(_, key) return query[key] end,
+                })
+                test.eq(page, expected_page)
+                test.eq(size, expected_size)
+            end
+
+            it("keeps whole pages, truncates fractions and caps the page size", function()
+                check({ page = "2", page_size = "5" }, 2, 5)
+                check({ page = "1.5", page_size = "7.8" }, 1, 7)
+                check({ page = "-2.5", page_size = "101" }, -2, 100)
+                check({ page = "2147483647" }, 2147483647, 30)
+            end)
+
+            it("defaults missing, malformed and out-of-range inputs", function()
+                check({}, 1, 30)
+                check({ page = "abc", page_size = "" }, 1, 30)
+                check({ page = "2147483648", page_size = "-2147483649" }, 1, 30)
+            end)
+        end)
+
         describe("install migration policy", function()
             it("runs migrations by default so installed code never outruns its schema", function()
                 test.eq(planner.migration_policy_for({}), "up")
