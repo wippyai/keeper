@@ -1,5 +1,11 @@
 # Release Notes
 
+## keeper/keeper 0.5.125
+
+Browsing modules, searching the Hub, and listing versions preserve fractional
+page truncation with runtimes that require integer pagination. A page outside
+the signed 32-bit range now uses the default page. Page sizes remain capped at 100.
+
 ## keeper/keeper 0.5.124
 
 The install planner checks each module version's declared `ns.dependency`
