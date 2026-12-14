@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: app.llm
 
@@ -54,3 +55,45 @@ entries:
         provider_model: gpt-5.4-nano
         options:
           reasoning_model_request: true
+
+  - name: hub_scan_generate
+    kind: function.lua
+    source: file://hub_scan_model.lua
+    modules: [channel, json, store]
+    method: generate
+
+  - name: hub_scan_structured_output
+    kind: function.lua
+    source: file://hub_scan_model.lua
+    modules: [channel, json, store]
+    method: structured_output
+
+  - name: hub_scan_driver
+    kind: contract.binding
+    contracts:
+      - contract: wippy.llm:generator
+        methods:
+          generate: app.llm:hub_scan_generate
+      - contract: wippy.llm:structured_output
+        methods:
+          structured_output: app.llm:hub_scan_structured_output
+
+  - name: hub_scan_provider
+    kind: registry.entry
+    meta:
+      type: llm.provider
+      name: hub-scan-fixture
+    driver:
+      id: app.llm:hub_scan_driver
+
+  - name: hub_scan_model
+    kind: registry.entry
+    meta:
+      type: llm.model
+      name: hub-scan-fixture
+      class: [hub-scan-fixture]
+    max_tokens: 128000
+    output_tokens: 16000
+    providers:
+      - id: app.llm:hub_scan_provider
+        provider_model: hub-scan-fixture
