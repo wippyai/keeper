@@ -6690,7 +6690,7 @@ local function define_tests()
         describe("batch install planning", function()
             local app, tools, view = "acme/app", "acme/tools", "acme/view"
 
-            local function deployment_upgrade_fixture(require_root_value)
+            local function deployment_upgrade_fixture(require_root_value, first_run)
                 local requirement = {id = "acme.app:tenant", kind = "ns.requirement",
                     registry = {owner = app}, meta = {value_type = "string"}, data = {}}
                 local function dep(id, component, version, params)
@@ -6700,6 +6700,7 @@ local function define_tests()
                         data = {component = component, version = version, parameters = params},
                     }
                 end
+                local setup = dep("first_run", "acme/first-run", ">=1.0.0")
                 local active = {
                     dep("tools", tools, ">=1.2.0"),
                     dep("view", view, ">=1.0.0", {{name = "acme.view:title", value = "Configured"},
@@ -6713,6 +6714,12 @@ local function define_tests()
                         {name = view, version = "1.0.0"}},
                     plan = function(staged)
                         local installed = staged[1].entry.data.version == "=1.0.0"
+                        if installed and first_run then
+                            local detail = "selected module does not satisfy materialized declaration"
+                            return nil, errors.new({kind = errors.INVALID,
+                                message = "failed to expand changeset: invalid dependency entry: " .. detail,
+                                details = {entry_id = setup.id, component = setup.data.component, detail = detail}})
+                        end
                         if not installed and require_root_value
                             and not find_parameter(staged[1].entry.data.parameters or {}, requirement.id) then
                             return nil, errors.new({kind = errors.INVALID, message = "unresolved requirements", details = {
@@ -6740,16 +6747,32 @@ local function define_tests()
                             changes[#changes + 1] = operation
                         end
                         local version = installed and "1.0.0" or "2.0.0"
-                        return {changes = changes, digest = version, resolution = {modules = {
+                        local modules = {
                             {name = app, version = version, digest = version},
                             {name = tools, version = "1.2.0"}, {name = view, version = "1.1.0"},
-                        }}}, nil
+                        }
+                        if first_run == "retained" then
+                            changes[#changes + 1] = {op = "create", entry = setup}
+                            modules[#modules + 1] = {name = setup.data.component, version = "1.0.0"}
+                        end
+                        return {changes = changes, digest = version, resolution = {modules = modules}}, nil
                     end,
                 }
                 local app_requirements = require_root_value and {
                     {name = "tenant", namespace = "acme.app", meta = {value_type = "string"}},
                 } or nil
-                local catalog = fake_catalog({[app] = {{version = "2.0.0", requirements = app_requirements}},
+                local previous = {dep("tools", tools, ">=1.0.0"), dep("view", view, ">=1.0.0", {
+                    {name = "title", value = "Release title"}, {name = "layout", value = "Previous layout"},
+                })}
+                if first_run then previous[#previous + 1] = setup end
+                local app_dependencies = first_run == "retained" and {
+                    {org = "acme", name = "first-run", version = ">=1.0.0"},
+                } or nil
+                local catalog = fake_catalog({[app] = {
+                        {version = "1.0.0", open = {entries = previous}},
+                        {version = "2.0.0", requirements = app_requirements, dependencies = app_dependencies},
+                    },
+                    [setup.data.component] = {{version = "1.0.0"}},
                     [tools] = {{version = "1.2.0"}},
                     [view] = {{version = "1.1.0", requirements = {
                         {name = "title", namespace = "acme.view", meta = {value_type = "string"}},
@@ -6766,6 +6789,33 @@ local function define_tests()
                 }) :: any
                 return pl, svc, gov_state
             end
+
+            it("plans an upgrade after the installed release's first-run declaration was deleted", function()
+                local pl = deployment_upgrade_fixture(false, "removed")
+                local plan, plan_err = pl:plan_install({component = app, version = ">=2.0.0"})
+                test.is_nil(plan_err, tostring(plan_err))
+                test.is_true(plan.applicable)
+                for _, node in ipairs(plan.graph) do test.is_true(node.module ~= "acme/first-run") end
+                test.eq(#plan.retained_dependencies, 2)
+                test.eq(plan.retained_dependencies[1].version, ">=1.2.0")
+                local parameters = plan.retained_dependencies[2].parameters
+                test.eq(find_parameter(parameters, "acme.view:title").value, "Configured")
+                test.eq(find_parameter(parameters, "acme.view:layout").value, "New layout")
+            end)
+
+            it("plans the deleted first-run declaration when the successor still ships it", function()
+                local pl = deployment_upgrade_fixture(false, "retained")
+                local plan, plan_err = pl:plan_install({component = app, version = ">=2.0.0"})
+                test.is_nil(plan_err, tostring(plan_err))
+                test.is_true(plan.applicable)
+                test.eq(#plan.retained_dependencies, 2)
+                local setup
+                for _, node in ipairs(plan.graph) do
+                    if node.module == "acme/first-run" then setup = node end
+                end
+                test.not_nil(setup)
+                test.eq(setup.version, "1.0.0")
+            end)
 
             it("repairs a newly required deployment root input and replays the flat plan", function()
                 local pl, svc, gov = deployment_upgrade_fixture(true)
