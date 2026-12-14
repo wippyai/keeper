@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MPL-2.0
 local test = require("test")
 local sql = require("sql")
 local uuid = require("uuid")
@@ -2864,6 +2865,80 @@ local function define_tests()
                     test.eq(response.status_code, 204)
                 end
                 if not ok then error(err) end
+            end)
+
+            it("plans a Hub dependency without registry.apply and requires hub.write to install", function()
+                local tool_id = "keeper.hub.tools:dependencies"
+                local destination = "app.defaults:dependency"
+                local fixture_value = "defaults.fixture:resolved"
+                local managed_env = "keeper.gov.env:managed_namespaces"
+                local saved_managed = env.get(managed_env)
+                local baseline = assert(registry.current_version())
+                local endpoint = api_test.endpoint("/keeper-mcp/")
+                local sessions = {}
+                local function request(session, method, params)
+                    local response, response_err = http_client.post(endpoint, {
+                        headers = session.headers,
+                        body = json.encode({jsonrpc = "2.0", id = 1, method = method, params = params}),
+                    })
+                    test.is_nil(response_err)
+                    test.eq(response.status_code, 200, tostring(response.body))
+                    local reply = json.decode(response.body)
+                    test.is_nil(reply.error, tostring(response.body))
+                    return reply.result, response.headers
+                end
+                local function connect(scopes)
+                    local token = create_token({identity = ADMIN_USER, scopes = scopes,
+                        access_mode = "tools_only", tool_filter = {include_ids = {tool_id}}})
+                    local session = {headers = {Authorization = "Bearer " .. token.token,
+                        ["Content-Type"] = "application/json", Accept = "application/json, text/event-stream"}}
+                    local _, headers = request(session, "initialize", {protocolVersion = mcp_consts.PROTOCOL_VERSION})
+                    for key, value in pairs(headers) do
+                        if tostring(key):lower() == "mcp-session-id" then
+                            session.headers["Mcp-Session-Id"] = type(value) == "table" and value[1] or value
+                        end
+                    end
+                    test.not_nil(session.headers["Mcp-Session-Id"])
+                    table.insert(sessions, session)
+                    return session
+                end
+                local function hub_call(session, action, dry_run, value)
+                    local result = request(session, "tools/call", {name = "hub_dependencies", arguments = {
+                        action = action, component = "keeper/defaults-fixture", id = destination, dry_run = dry_run,
+                        parameters = {{name = "defaults.fixture:user_security_scope", value = value}},
+                    }})
+                    return result.isError == true, result.content[1].text
+                end
+                env.set(ENABLED_ENV, "true")
+                env.set(managed_env, "app.defaults")
+                local ok, failure = pcall(function()
+                    local reader = connect({"hub.read"})
+                    local denied, denial = hub_call(reader, "install", false, "mcp-reviewed")
+                    test.is_true(denied)
+                    test.is_true(denial:find("requires hub.write", 1, true) ~= nil, denial)
+
+                    local failed, preview = hub_call(reader, "plan", true, "mcp-reviewed")
+                    test.is_false(failed, preview)
+                    local plan = json.decode(preview)
+                    test.is_true(plan.applicable)
+                    test.not_nil(plan.native_plan.digest)
+                    test.eq(assert(registry.current_version()):id(), baseline:id())
+                    test.eq(assert(registry.get(fixture_value)).data.value, "default-members")
+
+                    local writer = connect({"hub.read", "hub.write"})
+                    local install_failed, install = hub_call(writer, "install", false, "mcp-reviewed")
+                    test.is_false(install_failed, install)
+                    test.eq(assert(registry.get(fixture_value)).data.value, "mcp-reviewed")
+
+                    local root = connect({"mcp.root"})
+                    local root_failed, root_install = hub_call(root, "install", false, "mcp-root-reviewed")
+                    test.is_false(root_failed, root_install)
+                    test.eq(assert(registry.get(fixture_value)).data.value, "mcp-root-reviewed")
+                end)
+                for _, session in ipairs(sessions) do http_client.delete(endpoint, {headers = session.headers}) end
+                env.set(managed_env, saved_managed or "")
+                if assert(registry.current_version()):id() ~= baseline:id() then assert(registry.apply_version(baseline)) end
+                if not ok then error(failure) end
             end)
 
             it("session_from_request extracts bearer and validates token-store subject", function()
