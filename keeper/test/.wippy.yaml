@@ -1,7 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
+override:
+  "keeper.hub.api:scan.endpoint:meta.router": app:hub_scan_api
+  "keeper.hub.api:scan.endpoint:path": /scan
+  "keeper.config:hub_security_scan_model:default": class:hub-scan-fixture
 workspace:
   replacements:
     keeper/keeper: ..
     keeper/defaults-fixture: ../../test/fixtures/defaults-module
     keeper/empty-fixture: ../../test/fixtures/empty-module
     keeper/required-fixture: ../../test/fixtures/required-module
+    keeper/contract-parent: ../../test/fixtures/contract-parent
+    keeper/contract-child: ../../test/fixtures/contract-child
+    keeper/contract-profile: ../../test/fixtures/contract-profile

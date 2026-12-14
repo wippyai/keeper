@@ -2,14 +2,6 @@ local http = require("http")
 local hub = require("hub")
 local api_http = require("api_http")
 
-local DEFAULT_PAGE_SIZE = 30
-
-local function tonumber_or(v, fallback)
-    if v == nil or v == "" then return fallback end
-    local n = tonumber(v)
-    return n or fallback
-end
-
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -18,8 +10,7 @@ local function handler()
     if not api_http.require_actor(res) then return end
 
     local query = req:query("q") or req:query("query")
-    local page = tonumber_or(req:query("page"), 1)
-    local page_size = math.min(100, tonumber_or(req:query("page_size"), DEFAULT_PAGE_SIZE))
+    local page, page_size = api_http.pagination(req)
 
     local result, call_err
     if query and query ~= "" then

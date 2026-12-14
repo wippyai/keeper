@@ -304,8 +304,8 @@ local function run()
 
     while true do
         local result = channel.select({
-            log_channel:case_receive(),
             inbox:case_receive(),
+            log_channel:case_receive(),
             proc_events:case_receive()
         })
 

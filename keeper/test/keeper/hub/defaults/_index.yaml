@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 version: "1.0"
 namespace: app.defaults
 entries:
@@ -16,3 +17,11 @@ entries:
     imports:
       test: wippy.test:test
       planner: keeper.hub:planner
+
+  - name: mcp_plan_without_registry_apply
+    kind: security.policy
+    groups: [keeper.mcp.security:session]
+    policy:
+      resources: app.defaults:dependency
+      actions: registry.apply
+      effect: deny

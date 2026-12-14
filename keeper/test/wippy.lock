@@ -2,18 +2,20 @@ directories:
     modules: .wippy
     src: .
 modules:
+    - name: keeper/contract-profile
+      version: 1.0.0
     - name: keeper/defaults-fixture
       version: 1.0.0
     - name: keeper/empty-fixture
       version: 1.0.0
     - name: keeper/keeper
-      version: 0.5.114
+      version: 0.5.125
     - name: userspace/contract
       version: 0.4.1
       hash: c154e2cc11ca94ddd368307aced96cfbbd411a58e74e46339d50b4a9befc1d65
     - name: userspace/uploads
-      version: 0.5.29
-      hash: 63f9c08500ff5a56530761da9677969b56e1b02bfbf8ff88de99ab122acf3860
+      version: 0.5.31
+      hash: d1098bb06f706def674a197eaf5c1448d54b07f59cae06dd27b4ccdd55aacf8c
     - name: wippy/agent
       version: 0.5.12
       hash: 06c8a69d8ad27f26d3c7667c5b96c165fe5bc74f4134429176ccba5be96bb082

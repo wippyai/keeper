@@ -1,4 +1,7 @@
+-- SPDX-License-Identifier: MPL-2.0
 local test = require("test")
+local funcs = require("funcs")
+local time = require("time")
 local hub = require("hub_service")
 local planner = require("planner")
 local requirement_fill = require("requirement_fill")
@@ -10,7 +13,9 @@ local api_http = require("api_http")
 local http_client = require("http_client")
 local api_test = require("api_test")
 local json = require("json")
+local security = require("security")
 local sql = require("sql")
+local store = require("store")
 local gov_consts = require("gov_consts")
 local consumer_uses = require("consumer_uses")
 local time = require("time")
@@ -682,7 +687,7 @@ end
 
 local function security_scan_llm(findings_by_module)
     return {
-        generate = function()
+        structured_output = function()
             local module = ""
             for key in pairs(findings_by_module) do
                 module = key
@@ -694,11 +699,11 @@ local function security_scan_llm(findings_by_module)
                 if finding.severity == "critical" then status = "critical" end
             end
             return {
-                result = json.encode({
+                result = {
                     status = status,
                     summary = #findings > 0 and "Review flagged module risk." or "No risky patterns found.",
                     findings = findings,
-                }),
+                },
             }, nil
         end,
     }
@@ -922,6 +927,29 @@ local function define_tests()
                 for _ = 1, runs do assert(not consumer_uses.check(state, plan)) end
                 print(string.format("Consumer uses, 300 entries and 200 declarations: %.3f ms/check",
                     (time.now():unix_nano() - started) / (runs * 1e6)))
+            end)
+        end)
+
+        describe("Hub query pagination", function()
+            local function check(query, expected_page, expected_size)
+                local page, size = api_http.pagination({
+                    query = function(_, key) return query[key] end,
+                })
+                test.eq(page, expected_page)
+                test.eq(size, expected_size)
+            end
+
+            it("keeps whole pages, truncates fractions and caps the page size", function()
+                check({ page = "2", page_size = "5" }, 2, 5)
+                check({ page = "1.5", page_size = "7.8" }, 1, 7)
+                check({ page = "-2.5", page_size = "101" }, -2, 100)
+                check({ page = "2147483647" }, 2147483647, 30)
+            end)
+
+            it("defaults missing, malformed and out-of-range inputs", function()
+                check({}, 1, 30)
+                check({ page = "abc", page_size = "" }, 1, 30)
+                check({ page = "2147483648", page_size = "-2147483649" }, 1, 30)
             end)
         end)
 
@@ -2776,9 +2804,9 @@ local function define_tests()
                             end,
                         },
                         llm = {
-                            generate = function(_, options)
+                            structured_output = function(_, _, options)
                                 requested_model = options.model
-                                return { result = '{"status":"clean","findings":[]}' }, nil
+                                return { result = { status = "clean", findings = {} } }, nil
                             end,
                         },
                     }) :: any
@@ -2803,9 +2831,9 @@ local function define_tests()
                             end,
                         },
                         llm = {
-                            generate = function(_, options)
+                            structured_output = function(_, _, options)
                                 requested_model = options.model
-                                return { result = '{"status":"clean","findings":[]}' }, nil
+                                return { result = { status = "clean", findings = {} } }, nil
                             end,
                         },
                     }) :: any
@@ -2853,7 +2881,7 @@ local function define_tests()
                         catalog = security_scan_catalog(),
                         registry = fake_registry({}),
                         llm = {
-                            generate = function()
+                            structured_output = function()
                                 return nil, "model unavailable"
                             end,
                         },
@@ -2898,14 +2926,14 @@ local function define_tests()
                         registry = fake_registry({}),
                         content_limit = 20000,
                         llm = {
-                            generate = function()
+                            structured_output = function()
                                 calls = calls + 1
                                 return {
-                                    result = json.encode({
+                                    result = {
                                         status = "clean",
                                         summary = "No risky patterns found.",
                                         findings = {},
-                                    }),
+                                    },
                                 }, nil
                             end,
                         },
@@ -6507,6 +6535,10 @@ local function define_tests()
                             dependencies = {{ org = "acme", name = "knowledge", version = "v1.0.0" }},
                             requirements = {},
                         }},
+                        ["acme/peer"] = {{
+                            version = "v1.0.0",
+                            dependencies = {{org = "acme", name = "knowledge", version = "v1.0.0"}},
+                        }},
                         ["acme/knowledge"] = {{
                             version = "v1.0.0",
                             requirements = {
@@ -6574,6 +6606,26 @@ local function define_tests()
                 test.not_nil(result)
                 test.eq(state.publish_calls, 1)
                 test.eq(#state.last_changeset, 2)
+            end)
+
+            it("rejects conflicting inferred child bindings during batch planning", function()
+                local svc, state = setup()
+                local request = {migration_policy = "none", dependencies = {
+                    {component = "acme/engine", requirement_bindings = {
+                        {name = "acme.knowledge:api_router", value = "app:first"},
+                    }},
+                    {component = "acme/peer", requirement_bindings = {
+                        {name = "acme.knowledge:api_router", value = "app:second"},
+                    }},
+                }}
+                local plan, plan_err = svc:plan_install(request)
+                test.is_nil(plan)
+                test.eq(err_code(plan_err), "CONFLICT")
+                test.contains(err_message(plan_err), "inferred dependency bindings disagree for acme/knowledge")
+                local result, install_err = svc:install(request)
+                test.is_nil(result)
+                test.eq(err_message(install_err), err_message(plan_err))
+                test.eq(state.publish_calls or 0, 0)
             end)
 
             it("returns registry observer failures as install warnings", function()
@@ -6917,6 +6969,22 @@ local function define_tests()
                 test.eq(find_parameter(retained[view].parameters, "acme.view:layout").value, "New layout")
             end)
 
+            it("returns an invalid retained binding under the child that owns it", function()
+                local pl = deployment_upgrade_fixture()
+                local plan, plan_err = pl:plan_install({
+                    component = app, version = ">=2.0.0", migration_policy = "none",
+                    requirement_bindings = {{name = "acme.view:title", value = {"invalid"}}},
+                })
+                test.is_nil(plan_err)
+                test.is_false(plan.applicable)
+                local row = find_requirement(plan, "acme.view:title")
+                test.not_nil(row)
+                test.eq(row.module, view)
+                test.is_true(row.transitive)
+                test.is_true(row.invalid)
+                test.eq(row.value[1], "invalid")
+            end)
+
             it("dry-runs a single application upgrade with every retained patch and no publish", function()
                 local _, svc, gov = deployment_upgrade_fixture()
                 local result, install_err = svc:install({
@@ -6982,6 +7050,17 @@ local function define_tests()
                 local replay, replay_err = pl:plan_install(deep_copy(plan.install_payload))
                 test.is_nil(replay_err)
                 test.is_true(planner.parameter_values_equal(replay.retained_dependencies, plan.retained_dependencies))
+                for id, value in pairs({["acme.view:title"] = "Reviewed title", ["acme.view:layout"] = "New layout"}) do
+                    for _, planned in ipairs({plan, replay}) do
+                        local row = find_requirement(planned, id)
+                        test.not_nil(row)
+                        test.eq(row.value, value)
+                        test.eq(row.module, view)
+                        test.is_true(row.transitive)
+                        test.is_false(row.missing)
+                        test.eq(planned.parameter_values[id], value)
+                    end
+                end
 
                 local result, install_err = svc:install(deep_copy(plan.install_payload))
                 test.is_nil(install_err)
@@ -7345,7 +7424,6 @@ local function define_tests()
                 local governance_state = ({}) :: any
                 local svc = hub.new({
                     registry = fake_registry({}),
-                    planner = no_requirements_planner(),
                     governance = fake_governance(governance_state),
                 }) :: any
 
@@ -8457,6 +8535,115 @@ local function define_tests()
         end)
 
         describe("security scan API", function()
+            local function scan_as_admin(component, timeout)
+                local user = "hub-scan-admin"
+                local group = "app.security:admin"
+                local db = assert(sql.get("app:db"))
+                local _, users_err = db:execute([[CREATE TABLE IF NOT EXISTS app_users (
+                    user_id TEXT PRIMARY KEY, status TEXT NOT NULL
+                )]])
+                test.is_nil(users_err)
+                local _, groups_err = db:execute([[CREATE TABLE IF NOT EXISTS app_user_groups (
+                    user_id TEXT NOT NULL, group_id TEXT NOT NULL, PRIMARY KEY (user_id, group_id)
+                )]])
+                test.is_nil(groups_err)
+                local _, user_err = sql.builder.insert("app_users"):set_map({ user_id = user, status = "active" })
+                    :suffix("ON CONFLICT(user_id) DO NOTHING"):run_with(db):exec()
+                test.is_nil(user_err)
+                local _, group_err = sql.builder.insert("app_user_groups"):set_map({ user_id = user, group_id = group })
+                    :suffix("ON CONFLICT(user_id, group_id) DO NOTHING"):run_with(db):exec()
+                test.is_nil(group_err)
+                db:release()
+
+                local tokens = assert(security.token_store("app:hub_scan_tokens"))
+                local token = assert(tokens:create(security.new_actor(user), security.named_scope(group), {}))
+                return http_client.post(api_test.endpoint("/api/keeper/hub/scan"), {
+                    headers = { ["Content-Type"] = "application/json", Authorization = "Bearer " .. token },
+                    body = assert(json.encode({ component = component, version = "1.0.0" })),
+                    timeout = timeout,
+                })
+            end
+
+            it("reports an unavailable scan model on an unconfigured host", function()
+                local scanner = security_scan.new({ model = "class:scan-unconfigured" }) :: any
+                local out, err = scanner:scan({ component = "keeper/empty-fixture", version = "1.0.0" })
+
+                test.is_nil(out)
+                test.eq(err_code(err), "UNAVAILABLE")
+                test.contains(err_message(err), "class:scan-unconfigured")
+                test.eq(api_http.encoded_response(out, err).status, 503)
+            end)
+
+            it("requests structured output from a model whose free-text answer is fenced", function()
+                local response = assert(scan_as_admin("keeper/defaults-fixture", "5s"))
+                test.eq(response.status_code, 200, response.body)
+                local body = assert(json.decode(response.body)) :: any
+                test.eq(body.overall_status, "warnings")
+                test.eq(body.modules[1].findings[1].title, "Fixture finding", response.body)
+                test.eq(body.modules[1].status, "warnings")
+            end)
+
+            it("returns the deadline error over HTTP when the model never answers", function()
+                local state = assert(store.get("app:hub_scan_state"))
+                assert(state:set("reviewer_waiting", false))
+                local started = time.now()
+                local response = assert(scan_as_admin("keeper/empty-fixture", "125s"))
+                test.is_true(state:get("reviewer_waiting") == true)
+                local elapsed = (time.now():unix_nano() - started:unix_nano()) / 1e9
+                test.is_true(elapsed >= 119 and elapsed < 125, "Unexpected scan duration: " .. tostring(elapsed))
+                test.eq(response.status_code, 504, response.body)
+                local body = assert(json.decode(response.body)) :: any
+                test.eq(body.success, false)
+                test.eq(body.code, "TIMEOUT")
+                test.eq(body.error, "Security scan timed out after 120 seconds.")
+                test.is_nil(body.overall_status)
+                test.is_nil(body.status)
+                test.is_nil(body.modules)
+            end)
+
+            it("types module findings when the scan budget is exhausted between reviews", function()
+                local scanner = security_scan.new({
+                    planner = { plan_install = function()
+                        time.sleep("5ms")
+                        return { graph = { { module = "acme/clean", version = "1.0.0" } } }
+                    end },
+                    time_budget_ms = 1,
+                }) :: any
+                local out, err = scanner:scan({})
+                test.is_nil(err)
+                test.eq(api_http.encoded_response(out, err).status, 200)
+                test.eq(out.overall_status, "warnings")
+                test.eq(out.modules[1].status, "error")
+                test.eq(out.modules[1].outcome_code, "TIMEOUT")
+                test.eq(out.modules[1].findings[1].title, "Security review timed out")
+            end)
+
+            it("cancels a scan whose worker exceeds the deadline", function()
+                local future
+                local executor = {
+                    async = function(_, _id, body)
+                        future = funcs.async("app:hub_scan_slow_worker", body)
+                        return future, nil
+                    end,
+                }
+                local out, err = (security_scan.scan :: any)({ component = "keeper/empty-fixture", version = "1.0.0" }, {
+                    executor = executor,
+                    time_budget_ms = 25,
+                })
+
+                test.is_nil(out)
+                test.eq(err_code(err), "TIMEOUT")
+                test.contains(err_message(err), "Security scan timed out")
+                test.eq(api_http.encoded_response(out, err).status, 504)
+                test.is_true(future:is_canceled())
+                local response = future:response()
+                local ready = channel.select({ response:case_receive(), time.after("1s"):case_receive() })
+                test.eq(ready.channel, response)
+                local result, cancel_err = future:result()
+                test.is_nil(result)
+                test.not_nil(cancel_err)
+            end)
+
             it("requires an authenticated admin actor", function()
                 local res, err = http_client.post(api_test.endpoint("/api/keeper/hub/scan"), {
                     headers = { ["Content-Type"] = "application/json" },
