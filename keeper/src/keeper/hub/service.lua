@@ -881,28 +881,18 @@ local function release_of(version)
     return (string.gsub(trim(version), "^v", ""))
 end
 
-local function same_binding_parameters(a, b)
-    local values, count = {}, 0
-    for _, parameter in ipairs(a or {}) do
-        values[parameter.name] = parameter.value
-        count = count + 1
-    end
-    if count ~= #(b or {}) then return false end
-    for _, parameter in ipairs(b or {}) do
-        if not planner.parameter_values_equal(values[parameter.name], parameter.value) then return false end
-    end
-    return true
-end
-
 function Service:prepare_install(args, reviewed_plan)
     local plan, plan_err = reviewed_plan, nil
     if not plan then plan, plan_err = self:plan_install(args) end
     if not plan then return nil, plan_err end
     local graph_ok, graph_err = validate_resolved_graph(plan.graph)
     if not graph_ok then return nil, graph_err end
-    if #(plan.missing_requirements or {}) > 0 then
+    local missing_ids = string_set(plan.missing_requirements)
+    for _, requirement in ipairs(plan.requirements or {}) do
+        if requirement.invalid then missing_ids[requirement.parameter_name or requirement.full_id] = true end
+    end
+    if next(missing_ids) then
         local missing = {}
-        local missing_ids = string_set(plan.missing_requirements)
         for _, requirement in ipairs(plan.requirements or {}) do
             local id = requirement.parameter_name or requirement.full_id
             if missing_ids[id] then
@@ -913,8 +903,8 @@ function Service:prepare_install(args, reviewed_plan)
         return nil, err("REQUIREMENTS_MISSING", "Configure required bindings: " .. table.concat(missing, ", "), {
             dependency = plan.dependency,
             requirements = plan.requirements,
-            missing_requirements_by_id = string_set(plan.missing_requirements),
-            missing_requirements_count = #(plan.missing_requirements or {}),
+            missing_requirements_by_id = missing_ids,
+            missing_requirements_count = #missing,
         })
     end
 
@@ -923,6 +913,7 @@ function Service:prepare_install(args, reviewed_plan)
     planned.id = install_payload.id or planned.id
     planned.component = install_payload.component or planned.component
     planned.version = install_payload.version or planned.version
+    planned.meta = install_payload.meta or planned.meta
     planned.parameters = install_payload.parameters or planned.parameters
     planned.migration_policy = install_payload.migration_policy or planned.migration_policy
 
@@ -968,8 +959,6 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
     -- Apply the complete plan, including those roots, in the same transaction.
     local dependencies = batch.install_payload and batch.install_payload.dependencies or args.dependencies
     local prepared = {}
-    local seen_components = {}
-    local seen_ids = {}
     local planned_entries = {}
     for index, item in ipairs(dependencies) do
         if type(item) ~= "table" then
@@ -987,59 +976,23 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
         local item_prepared, item_err = self:prepare_install(item_args, batch.plans[index])
         if not item_prepared then return nil, batch_item_error(index, item_err) end
 
-        local component = tostring(item_prepared.entry.data.component)
-        if seen_components[component] then
-            return nil, err("CONFLICT", "dependencies[" .. tostring(index) .. "] duplicates component " .. component, {
-                item = index,
-                component = component,
-                first_item = seen_components[component],
-            })
-        end
-        seen_components[component] = index
-
-        local id = tostring(item_prepared.entry.id)
-        if seen_ids[id] then
-            return nil, err("CONFLICT", "dependencies[" .. tostring(index) .. "] duplicates dependency id " .. id, {
-                item = index,
-                id = id,
-                first_item = seen_ids[id],
-            })
-        end
-        seen_ids[id] = index
-
         table.insert(prepared, item_prepared)
         for _, entry in ipairs(item_prepared.plan.planned_entries or item_prepared.plan.entries or {}) do
             table.insert(planned_entries, entry)
         end
     end
 
-    -- Explicit batch items own their configuration. Add inferred bindings only
-    -- for modules not already present in that batch; shared inferred bindings
-    -- must agree and are committed once.
-    local explicit_count = #prepared
+    -- Per-item plans carry the child entries selected by the batch planner.
     local create_only = {}
+    local explicit_count = #prepared
     for index = 1, explicit_count do
         local item = prepared[index]
         for child_index = 2, #item.entries do
             local child = item.entries[child_index]
-            local component = child.data.component
-            local existing_index = seen_components[component]
-            if existing_index then
-                if existing_index > explicit_count and not same_binding_parameters(
-                    prepared[existing_index].entry.data.parameters, child.data.parameters) then
-                    return nil, err("CONFLICT", "inferred dependency bindings disagree for " .. component)
-                end
-            else
-                if seen_ids[child.id] then
-                    return nil, err("CONFLICT", "duplicate dependency id: " .. child.id)
-                end
-                table.insert(prepared, {
-                    entry = child, patch = item.patches[child_index], plan = {}, policy = item.policy,
-                })
-                seen_components[component] = #prepared
-                seen_ids[child.id] = #prepared
-                create_only[child.id] = true
-            end
+            table.insert(prepared, {
+                entry = child, patch = item.patches[child_index], plan = {}, policy = item.policy,
+            })
+            create_only[child.id] = true
         end
     end
 
@@ -1066,7 +1019,7 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
         table.insert(payload.migration_policy, item.policy)
         table.insert(entries, item.entry)
         if item.policy == "up" then
-            local components, planned = install_migration_components(item.plan, item.entry.data.component)
+            local components, planned = install_migration_components(item.plan, tostring(item.entry.data.component))
             for _, component in ipairs(components) do
                 table.insert(migration_components, component)
             end
@@ -1234,7 +1187,7 @@ function Service:reconfigured_components(entries)
     for _, entry in ipairs(entries or {}) do
         local existing, get_err = self:get_entry(entry.id)
         if not existing and err_code_of(get_err) ~= "NOT_FOUND" then return nil, get_err end
-        if not existing or not same_binding_parameters(
+        if not existing or not planner.same_binding_parameters(
             existing.data and existing.data.parameters, entry.data and entry.data.parameters) then
             table.insert(out, tostring(entry.data.component))
         end

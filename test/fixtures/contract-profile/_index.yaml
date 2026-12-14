@@ -1,0 +1,30 @@
+version: "1.0"
+namespace: keeper.contract-profile
+entries:
+  - name: definition
+    kind: ns.definition
+  - name: server
+    kind: ns.requirement
+    default: ""
+  - name: control_router
+    kind: ns.requirement
+    default: ""
+  - name: wrong
+    kind: ns.requirement
+    default: ""
+  - name: literal
+    kind: ns.requirement
+    default: ""
+  - name: secret
+    kind: ns.requirement
+    default: ""
+  - name: source_secret
+    kind: ns.requirement
+    meta: {secret: true}
+    default: ""
+  - name: future
+    kind: ns.requirement
+    default: ""
+  - name: scope
+    kind: ns.requirement
+    default: ""

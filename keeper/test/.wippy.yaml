@@ -5,3 +5,6 @@ workspace:
     keeper/defaults-fixture: ../../test/fixtures/defaults-module
     keeper/empty-fixture: ../../test/fixtures/empty-module
     keeper/required-fixture: ../../test/fixtures/required-module
+    keeper/contract-parent: ../../test/fixtures/contract-parent
+    keeper/contract-child: ../../test/fixtures/contract-child
+    keeper/contract-profile: ../../test/fixtures/contract-profile
