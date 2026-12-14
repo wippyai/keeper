@@ -7,7 +7,7 @@ entries:
     meta:
       type: test
       suite: hub_preview
-      comment: Native stale-preview recovery, bounded contention, and error preservation.
+      comment: Native preview and pre-apply validation against the live registry.
     source: file://test.lua
     method: define_tests
     modules: [registry]
@@ -15,5 +15,7 @@ entries:
       test: wippy.test:test
       planner: keeper.hub:planner
       native_preview: keeper.hub:native_preview
+      gov_client: keeper.gov:client
+      gov_consts: keeper.gov:consts
     pool:
       size: 1

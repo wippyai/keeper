@@ -2,6 +2,7 @@ local registry = require("registry")
 local logger = require("logger")
 local consts = require("consts")
 local observers = require("observers")
+local consumer_uses = require("consumer_uses")
 
 local log = logger:named("gov.service.changeset")
 
@@ -192,9 +193,10 @@ function M.prepare_before_apply(changes, changeset, request_id, user_id)
         log:warn("Changeset plan failed; before_apply observers skipped", {
             error = tostring(plan_err), request_id = request_id, user_id = user_id,
         })
-        return {}, {}
+        return {}, {}, nil, plan_err
     end
-    return observers.run_before_apply(changeset, plan.changes or {}, request_id, user_id)
+    local ops, warnings = observers.run_before_apply(changeset, plan.changes or {}, request_id, user_id)
+    return ops, warnings, plan, nil
 end
 
 local function execute_changeset(changeset, options, request_id, user_id)
@@ -267,8 +269,26 @@ local function execute_changeset(changeset, options, request_id, user_id)
 
     for _, op in ipairs(changeset) do stage(op) end
 
-    local extra_ops, extra_warnings = M.prepare_before_apply(changes, changeset, request_id, user_id)
+    local extra_ops, extra_warnings, plan, plan_err = M.prepare_before_apply(changes, changeset, request_id, user_id)
     for _, op in ipairs(extra_ops) do stage(op) end
+
+    if options.validate_consumer_uses == true then
+        -- Apply the exact native plan checked here, including observer ops.
+        if (#extra_ops > 0 or not plan) and not plan_err then plan, plan_err = changes:plan() end
+        if not plan then
+            return failed_result("Failed to plan changes before apply: " .. tostring(plan_err), plan_err, request_id, user_id)
+        end
+        local state, state_err = snapshot:state()
+        if not state then
+            return failed_result("Failed to read registry snapshot before apply: " .. tostring(state_err), state_err, request_id, user_id)
+        end
+        local uses_err = consumer_uses.check(state, plan)
+        if uses_err then
+            return failed_result(uses_err:message(), uses_err, request_id, user_id, {
+                details = uses_err:details(),
+            })
+        end
+    end
 
     local version, err = changes:apply()
     if not version then
@@ -551,7 +571,7 @@ local function run(args)
         }
     end
 
-    result.details = validation_details
+    result.details = result.details or validation_details
     result.changeset = changeset
 
     local warnings = run_post_processing(changeset, result, request_id, user_id) or {}
