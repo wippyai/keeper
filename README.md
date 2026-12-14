@@ -98,6 +98,12 @@ all requested roots together before requirement validation and commits them in
 one governance changeset. Request order does not determine which dependency
 capabilities are available. Existing single-component requests keep their shape.
 
+When the runtime reports that a selected module violates a materialized
+dependency declaration, the plan endpoint returns HTTP 400 with `code` set
+to `Invalid` and `details.reason` set to `materialized_declaration_mismatch`.
+`details.component` identifies the module and `details.entry_id` identifies
+the declaration. Older runtimes may omit `details.reason`.
+
 ## Verify
 
 Run the stored timestamp regressions in timezones on both sides of UTC:

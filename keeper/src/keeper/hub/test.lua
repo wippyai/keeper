@@ -6809,6 +6809,30 @@ local function define_tests()
         describe("batch install planning", function()
             local app, tools, view = "acme/app", "acme/tools", "acme/view"
 
+            it("preserves the native declaration mismatch reason in the HTTP 400", function()
+                local component, entry_id = "acme/first-run", "app.deps:first_run"
+                local reason = "materialized_declaration_mismatch"
+                local message = "failed to expand changeset: invalid dependency entry"
+                local registry = fake_registry({}, nil, {version = 1, plan = function()
+                    return nil, errors.new({kind = errors.INVALID, message = message, details = {
+                        reason = reason, component = component, entry_id = entry_id,
+                    }})
+                end})
+                local pl = planner.new({registry = registry}) :: any
+                local plan, plan_err = pl:plan_install({dependencies = {{component = tools}, {component = view}}})
+                test.is_nil(plan)
+
+                local response = api_http.encoded_response(plan, plan_err)
+                test.eq(response.status, 400)
+                local body = json.decode(response.body)
+                test.is_false(body.success)
+                test.eq(body.code, errors.INVALID)
+                test.eq(body.error, message)
+                test.eq(body.details.reason, reason)
+                test.eq(body.details.component, component)
+                test.eq(body.details.entry_id, entry_id)
+            end)
+
             local function deployment_upgrade_fixture(require_root_value, first_run)
                 local requirement = {id = "acme.app:tenant", kind = "ns.requirement",
                     registry = {owner = app}, meta = {value_type = "string"}, data = {}}
