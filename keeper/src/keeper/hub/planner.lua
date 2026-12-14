@@ -2735,6 +2735,37 @@ local function selected_module(resolution, component)
     end
 end
 
+-- Follow package edges from the final native preview for each migration-enabled root.
+function Planner:batch_migration_selection(plans)
+    local versions, versions_err = self.native_ownership:module_versions()
+    if not versions then return nil, err("INTERNAL", tostring(versions_err)) end
+
+    local selected: {{ module: string, version: string }} = {}
+    local seen: {[string]: boolean} = {}
+    local function add(component)
+        local version = versions[component]
+        if version and version ~= "" and not seen[component] then
+            seen[component] = true
+            table.insert(selected, { module = component, version = version })
+        end
+    end
+    for _, plan in ipairs(plans) do
+        if plan.migration_policy == "up" then
+            add(plan.dependency.component)
+            for _, binding in ipairs(plan.binding_dependencies) do add(binding.component) end
+        end
+    end
+
+    local index = 1
+    while index <= #selected do
+        local children, children_err = self:installed_child_components(selected[index].module, self.native_ownership)
+        if not children then return nil, err("INTERNAL", tostring(children_err)) end
+        for _, child in ipairs(children) do add(child.ref) end
+        index = index + 1
+    end
+    return selected, nil
+end
+
 local function owned_declarations(entries, component)
     local by_id = {}
     for _, row in ipairs(entries) do
@@ -3014,6 +3045,9 @@ function Planner:plan_batch(args)
         end
     end
     result.native_plan = {digest = native.digest, resolution = native.resolution}
+    local selection, selection_err = self:batch_migration_selection(result.plans)
+    if not selection then return nil, selection_err end
+    result.migration_selection = selection
     return result, nil
 end
 
@@ -3073,7 +3107,8 @@ function Planner:plan_single_deployment(args)
         dependencies = {args}, migration_policy = args.migration_policy, run_migrations = args.run_migrations,
     })
     if not batch then return nil, batch_err end
-    local plan = shallow_copy(batch.plans[1])
+    local plans = batch.plans :: {any}
+    local plan = shallow_copy(plans[1])
     plan.native_plan = batch.native_plan
     plan.applicable = batch.applicable
     plan.install_payload = shallow_copy(plan.install_payload)
@@ -3083,8 +3118,8 @@ function Planner:plan_single_deployment(args)
     plan.parameter_values = shallow_copy(plan.parameter_values)
     local by_name = {}
     for i, row in ipairs(plan.requirements) do by_name[row.parameter_name] = i end
-    for i = 2, #batch.plans do
-        local child = batch.plans[i]
+    for i = 2, #plans do
+        local child = plans[i]
         table.insert(plan.retained_dependencies, child.install_payload)
         local route
         for _, node in ipairs(plan.graph) do

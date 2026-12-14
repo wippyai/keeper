@@ -1014,14 +1014,17 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
     }
     local entries = {}
     local migration_components = {}
-    local planned_versions = {}
+    local planned_versions = batch.migration_selection or {}
+    for _, row in ipairs(planned_versions) do
+        table.insert(migration_components, row.module)
+    end
     for _, item in ipairs(prepared) do
         table.insert(payload.dependencies, M.dependency_summary(item.entry))
         table.insert(payload.patches, item.patch)
         table.insert(payload.plans, item.plan)
         table.insert(payload.migration_policy, item.policy)
         table.insert(entries, item.entry)
-        if item.policy == "up" then
+        if item.policy == "up" and not batch.migration_selection then
             local components, planned = install_migration_components(item.plan, tostring(item.entry.data.component))
             for _, component in ipairs(components) do
                 table.insert(migration_components, component)
