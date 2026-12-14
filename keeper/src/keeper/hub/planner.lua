@@ -2740,7 +2740,8 @@ function Planner:batch_migration_selection(plans)
     local versions, versions_err = self.native_ownership:module_versions()
     if not versions then return nil, err("INTERNAL", tostring(versions_err)) end
 
-    local selected, seen = {}, {}
+    local selected: {{ module: string, version: string }} = {}
+    local seen: {[string]: boolean} = {}
     local function add(component)
         local version = versions[component]
         if version and version ~= "" and not seen[component] then
@@ -3106,7 +3107,8 @@ function Planner:plan_single_deployment(args)
         dependencies = {args}, migration_policy = args.migration_policy, run_migrations = args.run_migrations,
     })
     if not batch then return nil, batch_err end
-    local plan = shallow_copy(batch.plans[1])
+    local plans = batch.plans :: {any}
+    local plan = shallow_copy(plans[1])
     plan.native_plan = batch.native_plan
     plan.applicable = batch.applicable
     plan.install_payload = shallow_copy(plan.install_payload)
@@ -3116,8 +3118,8 @@ function Planner:plan_single_deployment(args)
     plan.parameter_values = shallow_copy(plan.parameter_values)
     local by_name = {}
     for i, row in ipairs(plan.requirements) do by_name[row.parameter_name] = i end
-    for i = 2, #batch.plans do
-        local child = batch.plans[i]
+    for i = 2, #plans do
+        local child = plans[i]
         table.insert(plan.retained_dependencies, child.install_payload)
         local route
         for _, node in ipairs(plan.graph) do
