@@ -2804,9 +2804,9 @@ local function upgrade_parameter_rows(explicit, reviewed, drift, shipped, aliase
     return rows
 end
 
--- A root application replaces its packaged declarations in the native
--- registry. Compare materialized releases so profile and asset values have
--- already gone through the normal loader. Only host edits carry forward.
+-- A root application replaces its packaged declarations. Compare the
+-- installed package's declarations with live roots to carry host edits
+-- forward, and let the native planner materialize the successor.
 function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
     local installed, installed_err = self:ownership_index():capture()
     if not installed then return nil, err("INTERNAL", tostring(installed_err)) end
@@ -2827,21 +2827,29 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
     local target = entries[app_index]
     if not starts_with(target.data.version, "@") and constraint_allows(current.version, target.data.version) then return true end
 
-    self.upgrade_snapshot = snapshot
-    local previous = shallow_copy(target)
-    previous.data = shallow_copy(target.data)
-    previous.data.version = "=" .. current.version
-    previous.data.parameters = nil
-    for _, entry in ipairs(state.entries) do
-        if entry.id == target.id and entry.kind == "ns.dependency" then
-            previous.data.parameters = entry.data.parameters
-            break
+    local live = owned_declarations(state.entries, root)
+    local older = {}
+    if next(live) then
+        -- The snapshot identifies the installed artifact. Read its declarations
+        -- directly: a native preview of that release can reintroduce deleted
+        -- roots and try to validate them against the current graph.
+        local artifact, artifact_err = self:inspect_artifact(root, current)
+        if not artifact or type(artifact.entries) ~= "table" then
+            return nil, err(hub_lookup_code(artifact_err), "cannot read installed application declarations for "
+                .. root .. "@" .. current.version .. ": " .. err_message(artifact_err, "artifact entries unavailable"))
+        end
+        local digest = trim(current.digest):lower():gsub("^sha256:", "")
+        if digest ~= "" and digest ~= trim(artifact.digest):lower():gsub("^sha256:", "") then
+            return nil, err("CONFLICT", "installed application artifact digest changed for " .. root .. "@" .. current.version)
+        end
+        for _, declaration in ipairs(artifact.entries) do
+            if declaration.kind == "ns.dependency" and live[declaration.id] then
+                older[declaration.id] = declaration.data
+            end
         end
     end
-    local old_plan, old_err = self:preview_dependencies({previous})
-    if not old_plan then return nil, old_err end
-    local old_entries = self.native_entries
-    local live = owned_declarations(state.entries, root)
+
+    self.upgrade_snapshot = snapshot
     local upgrade = {}
     for _, entry in ipairs(entries) do
         if not live[entry.id] then upgrade[#upgrade + 1] = entry end
@@ -2849,10 +2857,8 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
     local new_plan, new_err = self:preview_dependencies(upgrade)
     local diagnostics = not new_plan and native_requirement_diagnostics(new_err)
     if diagnostics then
-        -- The predecessor preview may still describe the old module. Resolve
-        -- a draft from the requested versions and normalize reviewed inputs
-        -- before linking the new release for the comparison.
-        self.native_ownership, self.native_modules, self.native_resources, self.native_entries = nil, nil, nil, nil
+        -- Resolve a draft from the requested versions and normalize reviewed
+        -- inputs before linking the new release for the comparison.
         self.batch_entries = upgrade
         self.batch_diagnostics, self.batch_diagnostic_error = diagnostics, new_err
         local draft, draft_err, configured = plan_batch_inputs(self, inputs, batch_args)
@@ -2869,9 +2875,8 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
     local selected = selected_module(new_plan.resolution, root)
     if not selected or selected.version == current.version then return true end
 
-    local older = owned_declarations(old_entries, root)
     local newer = owned_declarations(self.native_entries, root)
-    local aliases = requirement_aliases(old_entries)
+    local aliases = requirement_aliases(state.entries)
     local new_aliases = requirement_aliases(self.native_entries)
     local root_input = inputs[app_index]
     local reviewed_by_owner, owners = {}, {}
