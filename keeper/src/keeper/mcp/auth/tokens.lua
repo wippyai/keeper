@@ -64,6 +64,16 @@ local function truthy(v)
     return v == true or v == 1 or v == "1"
 end
 
+-- active reports whether a token row still authenticates at now, and why
+-- not: the one rule validation and the token listing share.
+local function active(row, now)
+    if truthy(row.revoked) then return false, "Token revoked" end
+    if row.expires_at and row.expires_at > 0 and row.expires_at < now then
+        return false, "Token expired"
+    end
+    return true, nil
+end
+
 local function row_to_session(row)
     if not row then return nil end
     local access_mode = row.access_mode
@@ -176,12 +186,8 @@ function tokens.get(raw_token)
     if not rows or #rows == 0 then return nil end
 
     local row = rows[1]
-    if truthy(row.revoked) then return nil, "Token revoked" end
-
-    local now = time.now():unix()
-    if row.expires_at and row.expires_at > 0 and row.expires_at < now then
-        return nil, "Token expired"
-    end
+    local _, inactive_reason = active(row, time.now():unix())
+    if inactive_reason then return nil, inactive_reason end
 
     local session, session_err = row_to_session(row)
     if session_err then return nil, session_err end
@@ -206,10 +212,12 @@ function tokens.list()
     if query_err then return nil, "Query failed: " .. tostring(query_err) end
 
     local result = {}
+    local now = time.now():unix()
     for _, row in ipairs(rows or {}) do
         local entry, entry_err = row_to_session(row)
         if entry_err then return nil, entry_err end
         entry.revoked = truthy(row.revoked)
+        entry.active = (active(row, now))
         table.insert(result, entry)
     end
     return result, nil
