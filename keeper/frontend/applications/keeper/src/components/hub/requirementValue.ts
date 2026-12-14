@@ -3,7 +3,6 @@ import type { RequirementLiteralType, RequirementValue } from '../../api/hub'
 export function valueIsEmpty(value: RequirementValue | undefined): boolean {
   if (value === undefined) return true
   if (typeof value === 'string') return value.trim() === ''
-  if (typeof value === 'object') return Object.keys(value).length === 0
   return false
 }
 

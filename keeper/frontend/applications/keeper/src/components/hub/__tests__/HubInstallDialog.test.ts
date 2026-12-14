@@ -14,7 +14,7 @@ vi.mock('../../../api/registry', () => ({listEntries: vi.fn().mockResolvedValue(
 
 function plan(value = '', reason?: string) {
   return {success: true, dependency: {id: 'app.deps:example'},
-    graph: [{module: 'acme/example', depth: 0}], missing_requirements: value ? [] : ['acme.example:scope'],
+    graph: [{module: 'acme/example', depth: 0}], missing_requirements: value ? [] : ['acme.example:scope'], applicable: !!value,
     requirements: [{name: 'scope', full_id: 'acme.example:scope', parameter_name: 'acme.example:scope', module: 'acme/example',
       expected_kind: 'security.scope', required: true, missing: !value, value,
       value_source: value ? 'llm' : 'empty', choice_reason: reason,
@@ -25,7 +25,7 @@ function plan(value = '', reason?: string) {
 function transitivePlan(value = '', reason?: string) {
   return {success: true, dependency: {id: 'app.deps:example'},
     graph: [{module: 'acme/example', depth: 0}, {module: 'acme/child', depth: 1, parent: 'acme/example'}],
-    missing_requirements: value ? [] : ['acme.child:scope'],
+    missing_requirements: value ? [] : ['acme.child:scope'], applicable: !!value,
     requirements: [{name: 'scope', full_id: 'acme.child:scope', parameter_name: 'acme.child:scope', module: 'acme/child',
       transitive: true, expected_kind: 'security.scope', required: true, missing: !value, value,
       value_source: value ? 'llm' : 'empty', choice_reason: reason,
@@ -161,10 +161,12 @@ describe('Hub install Fill gaps review', () => {
     wrapper.unmount()
   })
 
-  it('keeps typed false and zero values in the final reviewed payload', async () => {
+  it('installs typed false and zero values exactly as the plan payload carries them', async () => {
+    const payload = {id: 'app.deps:example', component: 'acme/example', migration_policy: 'up',
+      parameters: [{name: 'acme.example:enabled', value: false}, {name: 'acme.example:count', value: 0}]}
     api.post.mockReset().mockImplementation(async (url: string) => {
       if (url.endsWith('/install')) return {data: {success: true}}
-      return {data: {...plan('host:primary'), requirements: [
+      return {data: {...plan('host:primary'), install_payload: payload, requirements: [
         {name: 'enabled', full_id: 'acme.example:enabled', parameter_name: 'acme.example:enabled',
           module: 'acme/example', expected_type: 'boolean', required: true, value: false},
         {name: 'count', full_id: 'acme.example:count', parameter_name: 'acme.example:count',
@@ -175,12 +177,9 @@ describe('Hub install Fill gaps review', () => {
     await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Install')!.trigger('click')
     await flushPromises()
-    expect(api.post).toHaveBeenLastCalledWith('/api/v1/keeper/hub/dependencies/install', expect.objectContaining({
-      parameters: [{name: 'acme.example:enabled', value: false}, {name: 'acme.example:count', value: 0}],
-    }))
+    expect(api.post).toHaveBeenLastCalledWith('/api/v1/keeper/hub/dependencies/install', payload)
     wrapper.unmount()
   })
-
 
   it('hides AI when no gaps remain and shows the final bindings', async () => {
     api.post.mockReset().mockResolvedValue({data: plan('host:primary')})
@@ -409,5 +408,194 @@ describe('Hub install Fill gaps review', () => {
     expect(wrapper.findAll('button').find(b => b.text() === 'Install')!.attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
+})
 
+describe('Hub install contract', () => {
+  type Row = {name: string; value: unknown}
+  type Request = {namespace?: string; id?: string; parameters?: Row[]; requirement_bindings?: Row[]}
+
+  // Keeper-shaped planner: resolves defaults, keeps them implicit in the payload,
+  // and returns the request that installs the planned values.
+  function statefulPlanner() {
+    const requests: Request[] = []
+    const installs: unknown[] = []
+    const respond = (request: Request) => {
+      const params = new Map((request.parameters || []).map(p => [p.name, p.value]))
+      const bindings = new Map((request.requirement_bindings || []).map(b => [b.name, b.value]))
+      const namespace = request.namespace || 'app.deps'
+      const scope = params.get('acme.example:scope')
+      const child = bindings.get('acme.child:server')
+      const settings = params.get('acme.example:settings')
+      const requirements = [
+        {name: 'scope', full_id: 'acme.example:scope', parameter_name: 'acme.example:scope', module: 'acme/example',
+          expected_kind: 'security.scope', required: true, missing: scope === undefined, value: scope ?? '',
+          value_source: scope === undefined ? 'empty' : 'provided'},
+        {name: 'mode', full_id: 'acme.example:mode', parameter_name: 'acme.example:mode', module: 'acme/example',
+          expected_type: 'string', required: true, default: 'fast', value: params.get('acme.example:mode') ?? 'fast',
+          value_source: params.has('acme.example:mode') ? 'provided' : 'default'},
+        {name: 'settings', full_id: 'acme.example:settings', parameter_name: 'acme.example:settings', module: 'acme/example',
+          expected_type: 'object', required: true, missing: settings === undefined, value: settings ?? '',
+          value_source: settings === undefined ? 'empty' : 'provided'},
+        {name: 'server', full_id: 'acme.child:server', parameter_name: 'acme.child:server', module: 'acme/child',
+          transitive: true, expected_kind: 'http.service', required: true, missing: child === undefined, value: child ?? '',
+          value_source: child === undefined ? 'empty' : 'provided'},
+      ]
+      const missing = requirements.filter(r => r.missing).map(r => r.full_id)
+      return {success: true, dependency: {id: `${namespace}:example`},
+        graph: [{module: 'acme/example', depth: 0}, {module: 'acme/child', depth: 1, parent: 'acme/example'}],
+        requirements, missing_requirements: missing, applicable: missing.length === 0,
+        install_payload: {id: `${namespace}:example`, namespace, component: 'acme/example', version: '1.2.0',
+          migration_policy: 'up', parameters: [...params].map(([name, value]) => ({name, value})),
+          requirement_bindings: [...bindings].map(([name, value]) => ({name, value}))}}
+    }
+    api.post.mockReset().mockImplementation(async (url: string, payload: Request) => {
+      if (url.endsWith('/install')) {
+        installs.push(payload)
+        return {data: {success: true}}
+      }
+      if (url.endsWith('/plan')) {
+        requests.push(payload)
+        return {data: respond(payload)}
+      }
+      throw new Error(`Unexpected endpoint ${url}`)
+    })
+    const lastRequest = () => requests[requests.length - 1]
+    return {requests, installs, lastRequest, last: () => respond(lastRequest())}
+  }
+
+  function input(wrapper: Awaited<ReturnType<typeof open>>, name: string) {
+    return wrapper.findAllComponents({name: 'RequirementValueInput'}).find(c => c.props('requirement').parameter_name === name)!
+  }
+
+  async function edit(wrapper: Awaited<ReturnType<typeof open>>, name: string, value: unknown) {
+    const row = input(wrapper, name)
+    row.vm.$emit('update:model-value', value)
+    row.vm.$emit('commit')
+    await flushPromises()
+  }
+
+  async function bindAll(wrapper: Awaited<ReturnType<typeof open>>) {
+    await edit(wrapper, 'acme.example:scope', 'host:primary')
+    await edit(wrapper, 'acme.example:settings', {})
+    await edit(wrapper, 'acme.child:server', 'app:gateway')
+  }
+
+  function installButton(wrapper: Awaited<ReturnType<typeof open>>) {
+    return wrapper.findAll('button').find(b => b.text() === 'Install')!
+  }
+
+  it('installs exactly the last plan payload and never re-sends package defaults', async () => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    expect(input(wrapper, 'acme.example:mode').props('modelValue')).toBe('fast')
+    await bindAll(wrapper)
+    for (const request of planner.requests) {
+      expect(request.id).toBeUndefined()
+      expect((request.parameters || []).map(p => p.name)).not.toContain('acme.example:mode')
+    }
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    await installButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(planner.installs).toEqual([planner.last().install_payload])
+    expect(JSON.stringify(planner.installs[0])).not.toContain('acme.example:mode')
+    wrapper.unmount()
+  })
+
+  it('keeps a missing transitive row blocked until it is bound', async () => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    await edit(wrapper, 'acme.example:scope', 'host:primary')
+    await edit(wrapper, 'acme.example:settings', {})
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    expect(wrapper.text()).toContain('unsatisfied')
+    expect(installButton(wrapper).attributes('disabled')).toBeDefined()
+    await edit(wrapper, 'acme.child:server', 'app:gateway')
+    expect(planner.lastRequest().requirement_bindings).toEqual([{name: 'acme.child:server', value: 'app:gateway'}])
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    expect(installButton(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('sends an operator override of a package default as a deliberate edit', async () => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    await edit(wrapper, 'acme.example:mode', 'safe')
+    expect(planner.lastRequest().parameters).toEqual([{name: 'acme.example:mode', value: 'safe'}])
+    expect(input(wrapper, 'acme.example:mode').props('modelValue')).toBe('safe')
+    wrapper.unmount()
+  })
+
+  it('removes a cleared edit from the plan request', async () => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    await edit(wrapper, 'acme.example:mode', 'safe')
+    await edit(wrapper, 'acme.example:mode', '')
+    expect(planner.lastRequest().parameters).toBeUndefined()
+    expect(input(wrapper, 'acme.example:mode').props('modelValue')).toBe('fast')
+    wrapper.unmount()
+  })
+
+  it.each([[{}], [[]]])('treats %j as a value in the plan request and readiness', async value => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    await edit(wrapper, 'acme.example:scope', 'host:primary')
+    await edit(wrapper, 'acme.child:server', 'app:gateway')
+    await edit(wrapper, 'acme.example:settings', value)
+    expect(planner.lastRequest().parameters).toContainEqual({name: 'acme.example:settings', value})
+    expect(input(wrapper, 'acme.example:settings').props('modelValue')).toEqual(value)
+    expect(wrapper.findAll('button').some(b => b.text() === 'Suggest with AI')).toBe(false)
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    expect(installButton(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('plans a namespace change after a plan from intent, not from the previous payload', async () => {
+    const planner = statefulPlanner()
+    const wrapper = await open()
+    await bindAll(wrapper)
+    const namespace = wrapper.find('input[placeholder="auto"]')
+    await namespace.setValue('other.deps')
+    await namespace.trigger('change')
+    await flushPromises()
+    const request = planner.lastRequest()
+    expect(request.namespace).toBe('other.deps')
+    expect(request.id).toBeUndefined()
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    await installButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(planner.installs).toEqual([expect.objectContaining({id: 'other.deps:example', namespace: 'other.deps'})])
+    wrapper.unmount()
+  })
+
+  it('blocks Install when Keeper reports the plan as not applicable', async () => {
+    api.post.mockReset().mockResolvedValue({data: {...plan('host:primary'), applicable: false}})
+    const wrapper = await open()
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    expect(installButton(wrapper).attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('blocks Install on a row Keeper marks invalid even when it displays a value', async () => {
+    const invalid = plan('host:primary')
+    Object.assign(invalid.requirements[0], {invalid: true, invalid_reason: 'Not a security scope'})
+    api.post.mockReset().mockResolvedValue({data: invalid})
+    const wrapper = await open()
+    await wrapper.findAll('button').find(b => b.text() === 'Skip')!.trigger('click')
+    expect(installButton(wrapper).attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('scans the current plan payload', async () => {
+    const planner = statefulPlanner()
+    const scan = {success: true, overall_status: 'clean', overall_summary: 'Clean', modules: [], scanned: 0, total: 0}
+    const planned = api.post.getMockImplementation()!
+    api.post.mockImplementation(async (url: string, payload: Request) =>
+      url.endsWith('/scan') ? {data: scan} : planned(url, payload))
+    const wrapper = await open()
+    await bindAll(wrapper)
+    await wrapper.findAll('button').find(b => b.text() === 'Run scan')!.trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenLastCalledWith(expect.stringMatching(/\/scan$/), planner.last().install_payload)
+    wrapper.unmount()
+  })
 })
