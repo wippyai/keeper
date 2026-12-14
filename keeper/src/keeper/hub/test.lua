@@ -8301,6 +8301,126 @@ local function define_tests()
                 test.eq(calls[1], "restore:90")
             end)
 
+            local function shared_dependency_update(omit_shared)
+                local consumer, shared = "acme/consumer", "acme/shared"
+                local retired, added = "acme/retired", "acme/added"
+                local function edge(id, owner, component, version)
+                    return {
+                        id = id, kind = "ns.dependency", registry = { owner = owner },
+                        provenance = { module = owner, version = version },
+                        data = { component = component, version = "*" },
+                    }
+                end
+                local consumer_edge = edge("acme.consumer:shared", consumer, shared, "1.0.0")
+                local old_edge = edge("acme.shared:retired", shared, retired, "1.0.0")
+                local new_edge = edge("acme.shared:added", shared, added, "2.0.0")
+                local entries = {
+                    root_dep("app.deps:consumer", consumer), consumer_edge, old_edge,
+                    {
+                        id = "acme.retired:migration", kind = "function.lua",
+                        meta = { type = "migration", target_db = "app:db", timestamp = "2026-02-01T00:00:00Z" },
+                        provenance = { module = retired, version = "1.0.0" },
+                        data = { method = "migrate" },
+                    },
+                }
+                local selected = { [consumer] = "2.0.0", [shared] = "2.0.0", [added] = "1.0.0" }
+                local previews = 0
+                local state = { version = 90, plan = function()
+                    previews = previews + 1
+                    return {
+                        digest = "combined",
+                        resolution = { modules = {
+                            { name = consumer, version = selected[consumer] },
+                            { name = shared, version = selected[shared] },
+                            { name = added, version = selected[added] },
+                            { name = retired, version = "1.0.0" },
+                        } },
+                        changes = previews == 2 and {
+                            { op = "delete", entry = old_edge },
+                            { op = "create", entry = new_edge },
+                        } or {},
+                    }, nil
+                end }
+                local gov_state = { current_version = 90 }
+                local gov = applying_governance(gov_state, entries, state, function(current)
+                    for i = #current, 1, -1 do
+                        if current[i].id == old_edge.id then table.remove(current, i) end
+                    end
+                    consumer_edge.provenance.version = selected[consumer]
+                    for name, version in pairs(selected) do
+                        if name ~= shared or not omit_shared then
+                            table.insert(current, {
+                                id = name:gsub("/", ".") .. ":migration",
+                                kind = "function.lua",
+                                meta = { type = "migration", target_db = "app:db", timestamp = "2026-02-01T00:00:00Z" },
+                                provenance = { module = name, version = version },
+                                data = { method = "migrate" },
+                            })
+                        end
+                    end
+                end)
+                local registry = fake_registry(entries, nil, state)
+                local pl = planner.new({ registry = registry, catalog = fake_catalog({
+                    [consumer] = {{ version = "2.0.0", dependencies = {{ org = "acme", name = "shared", version = "*" }} }},
+                    [shared] = {
+                        { version = "1.0.0", dependencies = {{ org = "acme", name = "retired", version = "*" }} },
+                        { version = "2.0.0", dependencies = {{ org = "acme", name = "added", version = "*" }} },
+                    },
+                    [retired] = {{ version = "1.0.0" }},
+                    [added] = {{ version = "1.0.0" }},
+                }) })
+                local migrated = {}
+                local svc = hub.new({
+                    registry = registry, governance = gov,
+                    planner = { plan_install = function(args)
+                        local plan, plan_err = pl:plan_install(args)
+                        test.is_nil(plan_err)
+                        test.eq(plan.plans[1].graph[2].module, shared)
+                        test.eq(plan.plans[1].graph[2].version, "1.0.0")
+                        test.eq(plan.native_plan.resolution.modules[2].version, "2.0.0")
+                        return plan, nil
+                    end },
+                    sql = fake_sql(), uuid = fake_uuid(), process = fake_process({}),
+                    funcs = { new = function()
+                        return { call = function(_, id, params)
+                            test.eq(id, hub.MIGRATION_HANDLER_FN)
+                            for _, entry_id in ipairs(params.entry_ids) do migrated[entry_id] = true end
+                            return { ok = true }, nil
+                        end }, nil
+                    end },
+                    bootloader_registry = { find = function() return {}, nil end },
+                })
+                local args = { dependencies = {
+                    { component = consumer, version = "2.0.0" },
+                    { component = shared, version = "2.0.0", migration_policy = "none" },
+                } }
+                return svc, args, gov_state, migrated
+            end
+
+            it("runs batch migrations for the final native selection when a transitive dependency is also updated", function()
+                local svc, args, gov_state, migrated = shared_dependency_update(false)
+                local out, install_err = svc:install(args)
+
+                test.is_nil(install_err)
+                test.eq(step_by_name(out.execution, "migrations").status, "ok")
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.is_true(migrated["acme.consumer:migration"])
+                test.is_true(migrated["acme.shared:migration"])
+                test.is_true(migrated["acme.added:migration"])
+                test.is_nil(migrated["acme.retired:migration"])
+            end)
+
+            it("rejects a committed batch missing a module in the final native migration scope", function()
+                local svc, args, gov_state, migrated = shared_dependency_update(true)
+                local out, install_err = svc:install(args)
+
+                test.is_nil(out)
+                test.eq(err_code(install_err), "MIGRATION_SELECTION_STALE")
+                test.contains(err_message(install_err), "acme/shared planned 2.0.0, registry holds nothing")
+                test.eq(gov_state.restored_version, 90)
+                test.is_nil(next(migrated))
+            end)
+
             -- wippy/foo moves from v1.2.3 to v1.3.0 and ships two bootloaders.
             -- wippy/other and wippy/migration stay as they are; their
             -- bootloaders completed when this runtime booted.

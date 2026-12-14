@@ -2735,6 +2735,36 @@ local function selected_module(resolution, component)
     end
 end
 
+-- Follow package edges from the final native preview for each migration-enabled root.
+function Planner:batch_migration_selection(plans)
+    local versions, versions_err = self.native_ownership:module_versions()
+    if not versions then return nil, err("INTERNAL", tostring(versions_err)) end
+
+    local selected, seen = {}, {}
+    local function add(component)
+        local version = versions[component]
+        if version and version ~= "" and not seen[component] then
+            seen[component] = true
+            table.insert(selected, { module = component, version = version })
+        end
+    end
+    for _, plan in ipairs(plans) do
+        if plan.migration_policy == "up" then
+            add(plan.dependency.component)
+            for _, binding in ipairs(plan.binding_dependencies) do add(binding.component) end
+        end
+    end
+
+    local index = 1
+    while index <= #selected do
+        local children, children_err = self:installed_child_components(selected[index].module, self.native_ownership)
+        if not children then return nil, err("INTERNAL", tostring(children_err)) end
+        for _, child in ipairs(children) do add(child.ref) end
+        index = index + 1
+    end
+    return selected, nil
+end
+
 local function owned_declarations(entries, component)
     local by_id = {}
     for _, row in ipairs(entries) do
@@ -3014,6 +3044,9 @@ function Planner:plan_batch(args)
         end
     end
     result.native_plan = {digest = native.digest, resolution = native.resolution}
+    local selection, selection_err = self:batch_migration_selection(result.plans)
+    if not selection then return nil, selection_err end
+    result.migration_selection = selection
     return result, nil
 end
 
