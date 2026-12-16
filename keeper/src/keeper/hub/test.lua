@@ -8866,6 +8866,36 @@ local function define_tests()
                 test.contains(findings[9].detail, "7 of 8 chunks")
             end)
 
+            local function run_fake_worker(request)
+                local started = time.now()
+                local future = funcs.async("app:hub_scan_fake_worker", request)
+                local response = future:response()
+                local ready = channel.select({ response:case_receive(), time.after("10s"):case_receive() })
+                local elapsed_ms = (time.now():unix_nano() - started:unix_nano()) / 1e6
+                if ready.channel ~= response then
+                    future:cancel()
+                    return nil, nil, elapsed_ms
+                end
+                local payload, err = future:result()
+                return payload and payload:data() or nil, err, elapsed_ms
+            end
+
+            it("returns promptly while model calls outlast the whole deadline", function()
+                local out, err, elapsed_ms = run_fake_worker({ delay_ms = 5000, time_budget_ms = 300 })
+                test.is_nil(err)
+                test.not_nil(out)
+                test.is_true(elapsed_ms < 1000, "Worker waited for in-flight calls: " .. tostring(elapsed_ms))
+                test.eq(out.modules[1].status, "error")
+                test.eq(out.modules[1].outcome_code, "TIMEOUT")
+            end)
+
+            it("fails the scan at once, never clean, when a reviewer raises an error", function()
+                local out, err, elapsed_ms = run_fake_worker({ delay_ms = 20, raise_chunk = 2, time_budget_ms = 3000 })
+                test.is_nil(out)
+                test.not_nil(err)
+                test.is_true(elapsed_ms < 2000, "Scan waited for the deadline: " .. tostring(elapsed_ms))
+            end)
+
             it("gives the worker a budget shorter than the deadline it is cancelled at", function()
                 local request
                 local executor = {

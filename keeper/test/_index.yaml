@@ -207,6 +207,14 @@ entries:
     modules: [time]
     method: run
 
+  - name: hub_scan_fake_worker
+    kind: function.lua
+    source: file://hub_scan_fake_worker.lua
+    modules: [time]
+    imports:
+      security_scan: keeper.hub:security_scan
+    method: run
+
   - name: mcp_context_tool
     kind: function.lua
     meta:
