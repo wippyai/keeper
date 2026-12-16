@@ -68,7 +68,7 @@ type ScannerDeps = {
 
 M.DEFAULT_MODEL = "class:fast"
 M.DEFAULT_MAX_TOKENS = 2000
-M.DEFAULT_CONTENT_LIMIT = 60000
+M.DEFAULT_CONTENT_LIMIT = 320000
 M.DEFAULT_MAX_MODULES = 40
 M.DEFAULT_TIME_BUDGET_MS = 120000
 M.REVIEW_CONCURRENCY = 4
@@ -259,33 +259,28 @@ local function artifact_entries(artifact: ScanArtifact?): { unknown }
     return {}
 end
 
-local function entry_summary(entry: unknown, source_slice_limit: number): unknown
+local function entry_index(entry: unknown, source_slice_limit: number): unknown
     if type(entry) ~= "table" then return entry end
     local source = entry_source(entry)
     return {
         id = entry.id,
         kind = entry.kind,
-        meta = entry.meta,
-        data = data_without_source(entry),
-        has_source = source ~= "",
         source_bytes = #source,
         source_parts = source ~= "" and math.max(1, math.ceil(#source / source_slice_limit)) or 0,
     }
 end
 
-local function artifact_tree(node: ScanNode, artifact: ScanArtifact, source_slice_limit: number): unknown
+local function module_index(node: ScanNode, artifact: ScanArtifact, source_slice_limit: number): unknown
     local entries = {}
     for _, entry in ipairs(artifact_entries(artifact)) do
-        table.insert(entries, entry_summary(entry, source_slice_limit))
+        table.insert(entries, entry_index(entry, source_slice_limit))
     end
     return {
         module = node.module,
         version = node.version or artifact.version,
-        digest = node.digest or artifact.digest,
         entry_kinds = node.entry_kinds or {},
         requirements = node.requirements or {},
         dependencies = node.dependencies or {},
-        metadata = artifact.metadata,
         resources = artifact.resources or {},
         entries = entries,
     }
@@ -298,28 +293,50 @@ local function source_slice_limit(content_limit: number): number
     return limit
 end
 
+local function push_slices(units: { unknown }, text: string, slice_limit: number, make_unit: (string, { [string]: unknown }) -> unknown)
+    local total = math.ceil(#text / slice_limit)
+    local index = 1
+    local offset = 1
+    while offset <= #text do
+        local last = math.min(#text, offset + slice_limit - 1)
+        table.insert(units, make_unit(string.sub(text, offset, last), {
+            index = index,
+            total = total,
+            offset_start = offset,
+            offset_end = last,
+            complete_entry_source = false,
+        }))
+        index = index + 1
+        offset = last + 1
+    end
+end
+
 local function review_units(artifact: ScanArtifact, slice_limit: number): { unknown }
     local units = {}
     for _, entry in ipairs(artifact_entries(artifact)) do
         local source = entry_source(entry)
-        if source == "" or #source <= slice_limit then
+        local data_json = encode(data_without_source(entry))
+        if #data_json > slice_limit then
+            table.insert(units, {
+                id = entry.id,
+                kind = entry.kind,
+                meta = entry.meta,
+                data_parts = math.ceil(#data_json / slice_limit),
+            })
+            push_slices(units, data_json, slice_limit, function(text, part)
+                return { id = entry.id, kind = entry.kind, data_json = text, data_part = part }
+            end)
+            if source ~= "" then
+                push_slices(units, source, slice_limit, function(text, part)
+                    return { id = entry.id, kind = entry.kind, source = text, source_part = part }
+                end)
+            end
+        elseif source == "" or #source <= slice_limit then
             table.insert(units, entry_payload(entry, source, nil))
         else
-            local total = math.ceil(#source / slice_limit)
-            local index = 1
-            local offset = 1
-            while offset <= #source do
-                local last = math.min(#source, offset + slice_limit - 1)
-                table.insert(units, entry_payload(entry, string.sub(source, offset, last), {
-                    index = index,
-                    total = total,
-                    offset_start = offset,
-                    offset_end = last,
-                    complete_entry_source = false,
-                }))
-                index = index + 1
-                offset = last + 1
-            end
+            push_slices(units, source, slice_limit, function(text, part)
+                return entry_payload(entry, text, part)
+            end)
         end
     end
     return units
@@ -351,7 +368,7 @@ end
 
 local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChunk, entry_count: number): string
     local payload = {
-        artifact_tree = tree,
+        module_index = tree,
         review_chunk = {
             index = chunk.index,
             total = chunk.total,
@@ -366,10 +383,12 @@ local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChu
         "Review chunk: " .. tostring(chunk.index) .. " of " .. tostring(chunk.total),
         "Content truncated: no",
         "",
-        "The artifact_tree is the full module entry/resource tree. The review_chunk",
-        "contains complete source for the entries or source slices assigned to this",
-        "chunk. Other chunks are reviewed separately, so do not report missing content",
-        "only because another chunk is not in this prompt.",
+        "The module_index lists the module requirements, dependencies, resources and",
+        "every entry id and kind with its source size. The review_chunk contains the",
+        "complete meta, data and source of the entries or slices assigned to this chunk;",
+        "an entry too large for one prompt arrives in parts (data_part, source_part).",
+        "Every entry is reviewed in exactly one chunk, so do not report missing",
+        "content only because another chunk is not in this prompt.",
         "",
         "Module manifest, tree, and source JSON:",
         encode(payload),
@@ -618,7 +637,7 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact, deadline_
 
     local content_limit = tonumber(self.content_limit or M.DEFAULT_CONTENT_LIMIT) or M.DEFAULT_CONTENT_LIMIT
     local slice_limit = source_slice_limit(content_limit)
-    local tree = artifact_tree(node, artifact, slice_limit)
+    local tree = module_index(node, artifact, slice_limit)
     local chunks = build_review_chunks(artifact, content_limit)
     local entry_count = #artifact_entries(artifact)
     local findings: { ScanFinding } = {}
@@ -776,5 +795,8 @@ function M.scan(args, opts)
 end
 
 M._build_user_prompt = build_user_prompt
+M._build_review_chunks = build_review_chunks
+M._module_index = module_index
+M._source_slice_limit = source_slice_limit
 
 return M

@@ -8785,6 +8785,7 @@ local function define_tests()
                 end
                 local calls = 0
                 local scanner = security_scan.new({
+                    content_limit = 60000,
                     llm = {
                         structured_output = function()
                             calls = calls + 1
@@ -8809,6 +8810,55 @@ local function define_tests()
                 local elapsed_ms = (time.now():unix_nano() - started:unix_nano()) / 1e6
                 return result, elapsed_ms, function() return calls end
             end
+
+            it("places the complete meta, data and source of every entry in exactly one chunk", function()
+                local entries = {
+                    { id = "acme.big:small", kind = "function.lua", meta = { title = "Small" }, data = { method = "run", source = "return 1" } },
+                    { id = "acme.big:long_source", kind = "library.lua", meta = { title = "Long" }, data = { source = string.rep("a", 100000) } },
+                    { id = "acme.big:wide_data", kind = "contract.definition", meta = { title = "Wide" },
+                        data = { blob = string.rep("b", 90000), tail = "end-marker" } },
+                    { id = "acme.big:wide_with_source", kind = "function.lua", meta = {},
+                        data = { blob = string.rep("c", 50000), source = string.rep("d", 40000) } },
+                }
+                local limit = security_scan.DEFAULT_CONTENT_LIMIT
+                local slice = security_scan._source_slice_limit(limit)
+                local chunks = security_scan._build_review_chunks({ entries = entries }, limit)
+                local sources, datas, metas = {}, {}, {}
+                for _, chunk in ipairs(chunks) do
+                    test.is_true(chunk.bytes <= limit, "Chunk exceeds the content limit: " .. tostring(chunk.bytes))
+                    for _, unit in ipairs(chunk.entries) do
+                        if unit.meta ~= nil and (unit.source_part == nil or unit.source_part.index == 1) then metas[unit.id] = unit.meta end
+                        if unit.source ~= nil then sources[unit.id] = (sources[unit.id] or "") .. unit.source end
+                        if unit.data_json ~= nil then datas[unit.id] = (datas[unit.id] or "") .. unit.data_json
+                        elseif unit.data ~= nil and datas[unit.id] == nil then datas[unit.id] = assert(json.encode(unit.data)) end
+                    end
+                end
+                for _, entry in ipairs(entries) do
+                    test.eq(sources[entry.id] or "", entry.data.source or "")
+                    local expected = {}
+                    for key, value in pairs(entry.data) do
+                        if key ~= "source" then expected[key] = value end
+                    end
+                    test.eq(assert(json.decode(datas[entry.id])).tail, expected.tail)
+                    test.eq(#datas[entry.id], #assert(json.encode(expected)))
+                    test.eq(metas[entry.id] ~= nil, true)
+                end
+                test.is_true(slice > 0)
+            end)
+
+            it("keeps the shared part of each prompt small", function()
+                local entries = {}
+                for index = 1, 100 do
+                    entries[index] = { id = "acme.big:entry_" .. tostring(index), kind = "function.lua",
+                        meta = { title = string.rep("m", 500) }, data = { config = string.rep("d", 2000), source = string.rep("x", 3000) } }
+                end
+                local node = { module = "acme/big", version = "1.0.0" }
+                local index = security_scan._module_index(node, { entries = entries }, 36000)
+                local encoded = assert(json.encode(index))
+                test.is_true(#encoded < 100 * 120, "Index is not compact: " .. tostring(#encoded))
+                test.is_nil(encoded:find(string.rep("m", 50), 1, true))
+                test.is_nil(encoded:find(string.rep("d", 50), 1, true))
+            end)
 
             it("completes a module whose sequential review exceeds the budget", function()
                 local result, elapsed_ms = delayed_review(8, { default = 100 }, { budget = 600 })

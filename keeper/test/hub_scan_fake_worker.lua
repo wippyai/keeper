@@ -9,6 +9,7 @@ local function run(request)
     end
     local calls = 0
     local scanner = security_scan.new({
+        content_limit = 60000,
         planner = {
             plan_install = function() return { graph = { { module = "acme/big", version = "1.0.0" } } }, nil end,
             inspect_artifact = function() return { entries = entries }, nil end,
