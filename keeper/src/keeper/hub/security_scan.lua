@@ -90,6 +90,8 @@ local SYSTEM_PROMPT = table.concat({
     "Evaluate:",
     "- Dangerous permissions, policies, requirements, or broad resource access.",
     "- Endpoint exposure, public routers, missing or weak security policies.",
+    "- Endpoints that read or change one user's data by a caller-supplied id without",
+    "  checking that the caller may access it.",
     "- Suspicious code patterns such as shell execution, network calls, filesystem",
     "  access, process control, dynamic loading, or reflection beyond the module purpose.",
     "- Secrets handling, logging of credentials, hardcoded tokens, or exfiltration paths.",
@@ -98,7 +100,12 @@ local SYSTEM_PROMPT = table.concat({
     "- critical: likely credential exposure, unauthenticated sensitive endpoint,",
     "  arbitrary command execution, or clear exfiltration/destructive behavior.",
     "- warning: risky behavior requiring operator review.",
-    "- info: noteworthy but low-risk context.",
+    "",
+    "Report only concrete security risks: name the entry and what can go wrong.",
+    "Never describe features, dependencies, or ordinary permissions that fit the",
+    "module's purpose. Statements such as \"authentication is enforced\" or \"no secrets",
+    "found\" are not findings. An empty findings list with status clean is the",
+    "expected result for a module without a concrete risk.",
     "",
 }, "\n")
 
@@ -110,6 +117,7 @@ local REVIEW_SCHEMA = {
         summary = { type = "string", description = "A short sentence summarizing the review." },
         findings = {
             type = "array",
+            description = "Concrete security risks only; empty when the module has none.",
             items = {
                 type = "object",
                 additionalProperties = false,
@@ -169,22 +177,17 @@ local function status_from_findings(findings: { ScanFinding }?): string
     for _, finding in ipairs(findings or {}) do
         local severity = normalize_severity(tostring(finding.severity or ""))
         if severity == "critical" then return "critical" end
-        if severity == "warning" or severity == "info" then worst = "warnings" end
+        if severity == "warning" then worst = "warnings" end
     end
     return worst
 end
 
-local function normalize_status(value: unknown, findings: { ScanFinding }): string
-    local from_findings = status_from_findings(findings)
-    value = trim(value):lower()
-    if value == "critical" then
-        return from_findings == "critical" and "critical" or from_findings
-    end
-    if value == "warnings" or value == "warning" then
-        return from_findings == "clean" and "warnings" or from_findings
-    end
-    if value == "error" then return "error" end
-    return from_findings
+local function unsupported_verdict(review: { [string]: unknown }): boolean
+    local declared = trim(review.status):lower()
+    local supported = status_from_findings(review.findings :: { ScanFinding }?)
+    if declared == "critical" then return supported ~= "critical" end
+    if declared == "warnings" or declared == "warning" then return supported == "clean" end
+    return false
 end
 
 local function normalize_finding(raw: unknown, module: string, version: string?, fallback_title: string?): ScanFinding
@@ -654,7 +657,6 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact, deadline_
     local findings: { ScanFinding } = {}
     local seen: { [string]: boolean } = {}
     local summaries: { string } = {}
-    local declared_status = "clean"
     local reviewed = 0
 
     local outcomes, expired = self:review_chunks(node, tree, chunks, entry_count, deadline_ms)
@@ -666,11 +668,11 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact, deadline_
             reviewed = reviewed + 1
             local review = outcome.review :: { [string]: unknown }
             append_findings(findings, seen, review.findings, node)
-            local chunk_status = normalize_status(review.status, findings)
-            if (STATUS_RANK[chunk_status] or 0) > (STATUS_RANK[declared_status] or 0) then
-                declared_status = chunk_status
-            end
             local summary = trim(review.summary)
+            if unsupported_verdict(review) then
+                table.insert(findings, error_finding(node.module, node.version, "Reviewer reported a risk",
+                    summary ~= "" and summary or "The reviewer reported a risk without naming a finding.", node.module))
+            end
             if summary ~= "" then table.insert(summaries, summary) end
         end
     end
@@ -685,7 +687,7 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact, deadline_
             .. tostring(#chunks) .. " chunks reviewed.", findings, expired and "TIMEOUT" or nil)
     end
 
-    local status = normalize_status(declared_status, findings)
+    local status = status_from_findings(findings)
     local summary = ""
     if #summaries > 0 and status ~= "clean" then
         summary = summaries[1]
