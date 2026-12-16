@@ -8846,6 +8846,28 @@ local function define_tests()
                 test.is_true(slice > 0)
             end)
 
+            it("places the module metadata in exactly one chunk", function()
+                local entries = {}
+                for index = 1, 12 do
+                    entries[index] = { id = "acme.big:entry_" .. tostring(index), kind = "library.lua", meta = {},
+                        data = { source = string.rep("x", 40000) } }
+                end
+                local limit = security_scan.DEFAULT_CONTENT_LIMIT
+                for _, size in ipairs({ 20, 150000 }) do
+                    local metadata = { homepage = string.rep("h", size), tail = "metadata-marker" }
+                    local chunks = security_scan._build_review_chunks({ entries = entries, metadata = metadata }, limit)
+                    test.is_true(#chunks > 1)
+                    local text = ""
+                    for _, chunk in ipairs(chunks) do
+                        for _, unit in ipairs(chunk.entries) do
+                            if unit.module_metadata ~= nil then text = text .. assert(json.encode(unit.module_metadata)) end
+                            if unit.module_metadata_json ~= nil then text = text .. unit.module_metadata_json end
+                        end
+                    end
+                    test.eq(text, (json.encode(metadata)))
+                end
+            end)
+
             it("keeps the shared part of each prompt small", function()
                 local entries = {}
                 for index = 1, 100 do

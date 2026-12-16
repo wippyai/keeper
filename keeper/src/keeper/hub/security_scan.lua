@@ -313,6 +313,16 @@ end
 
 local function review_units(artifact: ScanArtifact, slice_limit: number): { unknown }
     local units = {}
+    if artifact.metadata ~= nil then
+        local metadata_json = encode(artifact.metadata)
+        if #metadata_json <= slice_limit then
+            table.insert(units, { module_metadata = artifact.metadata })
+        else
+            push_slices(units, metadata_json, slice_limit, function(text, part)
+                return { module_metadata_json = text, module_metadata_part = part }
+            end)
+        end
+    end
     for _, entry in ipairs(artifact_entries(artifact)) do
         local source = entry_source(entry)
         local data_json = encode(data_without_source(entry))
@@ -387,6 +397,7 @@ local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChu
         "every entry id and kind with its source size. The review_chunk contains the",
         "complete meta, data and source of the entries or slices assigned to this chunk;",
         "an entry too large for one prompt arrives in parts (data_part, source_part).",
+        "One chunk also carries the module package metadata (module_metadata).",
         "Every entry is reviewed in exactly one chunk, so do not report missing",
         "content only because another chunk is not in this prompt.",
         "",
