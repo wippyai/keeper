@@ -2875,6 +2875,69 @@ local function define_tests()
                     test.eq(out.modules[1].findings[1].location, "acme.risky:run")
                 end)
 
+                local function scan_with_review(review)
+                    local scanner = security_scan.new({
+                        planner = planner,
+                        catalog = security_scan_catalog(),
+                        registry = fake_registry({}),
+                        llm = { structured_output = function() return { result = review }, nil end },
+                    }) :: any
+                    local out, err = scanner:scan({ component = "acme/risky", version = "v1.0.0" })
+                    test.is_nil(err)
+                    return out
+                end
+
+                it("keeps informational notes without turning the module into warnings", function()
+                    local out = scan_with_review({
+                        status = "clean",
+                        summary = "Implements a workflow engine.",
+                        findings = {
+                            { severity = "info", title = "Extensive dependencies", detail = "Depends on many components.", location = "manifest" },
+                        },
+                    })
+
+                    test.eq(out.overall_status, "clean")
+                    test.eq(out.modules[1].status, "clean")
+                    test.eq(#out.modules[1].findings, 1)
+                    test.eq(out.modules[1].findings[1].severity, "info")
+                end)
+
+                it("reports warnings when a warning finding accompanies informational notes", function()
+                    local out = scan_with_review({
+                        status = "warnings",
+                        summary = "One risky route.",
+                        findings = {
+                            { severity = "info", title = "Note", detail = "Context.", location = "a" },
+                            { severity = "warning", title = "Open route", detail = "Anyone can call it.", location = "acme.risky:route" },
+                        },
+                    })
+
+                    test.eq(out.modules[1].status, "warnings")
+                    test.eq(#out.modules[1].findings, 2)
+                end)
+
+                it("keeps a visible warning when the reviewer declares warnings without a warning finding", function()
+                    local out = scan_with_review({ status = "warnings", summary = "Writes credentials to the log.", findings = {} })
+
+                    test.eq(out.overall_status, "warnings")
+                    test.eq(out.modules[1].status, "warnings")
+                    test.eq(#out.modules[1].findings, 1)
+                    test.eq(out.modules[1].findings[1].severity, "warning")
+                    test.eq(out.modules[1].findings[1].detail, "Writes credentials to the log.")
+                end)
+
+                it("keeps a visible warning when the reviewer declares critical without a critical finding", function()
+                    local out = scan_with_review({
+                        status = "critical",
+                        summary = "Hardcoded credential.",
+                        findings = { { severity = "info", title = "Note", detail = "Context.", location = "a" } },
+                    })
+
+                    test.eq(out.modules[1].status, "warnings")
+                    test.eq(out.modules[1].findings[#out.modules[1].findings].severity, "warning")
+                    test.eq(out.modules[1].findings[#out.modules[1].findings].detail, "Hardcoded credential.")
+                end)
+
                 it("reports LLM unavailability as an honest scan error", function()
                     local scanner = security_scan.new({
                         planner = planner,
