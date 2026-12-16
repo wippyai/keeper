@@ -8777,22 +8777,129 @@ local function define_tests()
                 test.eq(body.modules[1].status, "warnings")
             end)
 
-            it("returns the deadline error over HTTP when the model never answers", function()
+            local function delayed_review(chunk_count, delays, options)
+                options = options or {}
+                local entries = {}
+                for index = 1, chunk_count do
+                    entries[index] = { id = "acme.big:entry_" .. tostring(index), kind = "function.lua", source = string.rep("x", 32000) }
+                end
+                local calls = 0
+                local scanner = security_scan.new({
+                    llm = {
+                        structured_output = function()
+                            calls = calls + 1
+                            local index = calls
+                            time.sleep(tostring(delays[index] or delays.default or 0) .. "ms")
+                            if index == options.fail_chunk then return nil, "model unavailable" end
+                            local severity = index == options.critical_chunk and "critical" or "warning"
+                            return { result = {
+                                status = severity == "critical" and "critical" or "warnings",
+                                summary = "Chunk " .. tostring(index),
+                                findings = { { severity = severity, title = "Finding " .. tostring(index) } },
+                            } }, nil
+                        end,
+                    },
+                }) :: any
+                local started = time.now()
+                local result = scanner:review_module(
+                    { module = "acme/big", version = "1.0.0" },
+                    { entries = entries },
+                    options.budget and (math.floor(started:unix_nano() / 1e6) + options.budget) or nil
+                )
+                local elapsed_ms = (time.now():unix_nano() - started:unix_nano()) / 1e6
+                return result, elapsed_ms, function() return calls end
+            end
+
+            it("completes a module whose sequential review exceeds the budget", function()
+                local result, elapsed_ms = delayed_review(8, { default = 100 }, { budget = 600 })
+                test.eq(result.status, "warnings")
+                test.is_nil(result.outcome_code)
+                test.eq(#result.findings, 8)
+                for index, finding in ipairs(result.findings) do
+                    test.eq(finding.title, "Finding " .. tostring(index))
+                end
+                test.is_true(elapsed_ms < 500, "Unexpected review duration: " .. tostring(elapsed_ms))
+            end)
+
+            it("returns partial findings and no clean status when the budget is reached", function()
+                local result, elapsed_ms, calls = delayed_review(12, { default = 200 }, { budget = 300 })
+                test.eq(result.status, "error")
+                test.eq(result.outcome_code, "TIMEOUT")
+                test.eq(#result.findings, 5)
+                test.eq(result.findings[1].title, "Finding 1")
+                test.eq(result.findings[4].title, "Finding 4")
+                test.eq(result.findings[5].title, "Module not fully reviewed")
+                test.contains(result.findings[5].detail, "4 of 12 chunks")
+                test.is_true(elapsed_ms < 450, "Unexpected review duration: " .. tostring(elapsed_ms))
+                time.sleep("500ms")
+                test.eq(calls(), security_scan.REVIEW_CONCURRENCY * 2)
+            end)
+
+            it("keeps a critical finding made before the deadline while another chunk hangs", function()
+                local result = delayed_review(6, { 5000, 20, 20, 20, 20, 20 }, { budget = 300, critical_chunk = 2 })
+                test.eq(result.status, "critical")
+                test.eq(result.outcome_code, "TIMEOUT")
+                test.eq(result.findings[1].title, "Finding 2")
+                test.eq(result.findings[1].severity, "critical")
+                test.eq(result.findings[#result.findings].title, "Module not fully reviewed")
+            end)
+
+            it("starts no review when the deadline has passed", function()
+                local result, _, calls = delayed_review(4, { default = 10 }, { budget = -1 })
+                test.eq(result.status, "error")
+                test.eq(result.outcome_code, "TIMEOUT")
+                test.eq(calls(), 0)
+                test.contains(result.findings[1].detail, "0 of 4 chunks")
+            end)
+
+            it("retains the findings of the other chunks when one chunk fails", function()
+                local result = delayed_review(8, { default = 10 }, { fail_chunk = 2 })
+                test.eq(result.status, "error")
+                test.is_nil(result.outcome_code)
+                local findings = result.findings
+                test.eq(#findings, 9)
+                test.eq(findings[1].title, "Finding 1")
+                test.contains(findings[2].detail, "chunk 2 of 8")
+                test.eq(findings[3].title, "Finding 3")
+                test.eq(findings[8].title, "Finding 8")
+                test.eq(findings[9].title, "Module not fully reviewed")
+                test.contains(findings[9].detail, "7 of 8 chunks")
+            end)
+
+            it("gives the worker a budget shorter than the deadline it is cancelled at", function()
+                local request
+                local executor = {
+                    async = function(_, _id, body)
+                        request = body
+                        return funcs.async("app:hub_scan_slow_worker", body)
+                    end,
+                }
+                local out, err = (security_scan.scan :: any)({ component = "keeper/empty-fixture" }, {
+                    executor = executor,
+                    time_budget_ms = 100,
+                })
+                test.is_nil(out)
+                test.eq(err_code(err), "TIMEOUT")
+                test.eq(request.args.component, "keeper/empty-fixture")
+                test.eq(request.time_budget_ms, 90)
+            end)
+
+            it("returns an incomplete review over HTTP when the model never answers", function()
                 local state = assert(store.get("app:hub_scan_state"))
                 assert(state:set("reviewer_waiting", false))
                 local started = time.now()
                 local response = assert(scan_as_admin("keeper/empty-fixture", "125s"))
                 test.is_true(state:get("reviewer_waiting") == true)
                 local elapsed = (time.now():unix_nano() - started:unix_nano()) / 1e9
-                test.is_true(elapsed >= 119 and elapsed < 125, "Unexpected scan duration: " .. tostring(elapsed))
-                test.eq(response.status_code, 504, response.body)
+                test.is_true(elapsed >= 105 and elapsed < 120, "Unexpected scan duration: " .. tostring(elapsed))
+                test.eq(response.status_code, 200, response.body)
                 local body = assert(json.decode(response.body)) :: any
-                test.eq(body.success, false)
-                test.eq(body.code, "TIMEOUT")
-                test.eq(body.error, "Security scan timed out after 120 seconds.")
-                test.is_nil(body.overall_status)
-                test.is_nil(body.status)
-                test.is_nil(body.modules)
+                test.eq(body.success, true)
+                test.eq(body.overall_status, "warnings")
+                test.eq(body.modules[1].status, "error")
+                test.eq(body.modules[1].outcome_code, "TIMEOUT")
+                test.eq(body.modules[1].findings[#body.modules[1].findings].title, "Module not fully reviewed")
+                test.contains(body.modules[1].findings[#body.modules[1].findings].detail, "0 of 1 chunks")
             end)
 
             it("types module findings when the scan budget is exhausted between reviews", function()
