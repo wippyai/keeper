@@ -68,9 +68,11 @@ type ScannerDeps = {
 
 M.DEFAULT_MODEL = "class:fast"
 M.DEFAULT_MAX_TOKENS = 2000
-M.DEFAULT_CONTENT_LIMIT = 60000
+M.DEFAULT_CONTENT_LIMIT = 320000
 M.DEFAULT_MAX_MODULES = 40
 M.DEFAULT_TIME_BUDGET_MS = 120000
+M.REVIEW_CONCURRENCY = 4
+M.WORKER_BUDGET_PERCENT = 90
 local SCAN_WORKER = "keeper.hub:security_scan_worker"
 
 local STATUS_RANK = {
@@ -257,33 +259,28 @@ local function artifact_entries(artifact: ScanArtifact?): { unknown }
     return {}
 end
 
-local function entry_summary(entry: unknown, source_slice_limit: number): unknown
+local function entry_index(entry: unknown, source_slice_limit: number): unknown
     if type(entry) ~= "table" then return entry end
     local source = entry_source(entry)
     return {
         id = entry.id,
         kind = entry.kind,
-        meta = entry.meta,
-        data = data_without_source(entry),
-        has_source = source ~= "",
         source_bytes = #source,
         source_parts = source ~= "" and math.max(1, math.ceil(#source / source_slice_limit)) or 0,
     }
 end
 
-local function artifact_tree(node: ScanNode, artifact: ScanArtifact, source_slice_limit: number): unknown
+local function module_index(node: ScanNode, artifact: ScanArtifact, source_slice_limit: number): unknown
     local entries = {}
     for _, entry in ipairs(artifact_entries(artifact)) do
-        table.insert(entries, entry_summary(entry, source_slice_limit))
+        table.insert(entries, entry_index(entry, source_slice_limit))
     end
     return {
         module = node.module,
         version = node.version or artifact.version,
-        digest = node.digest or artifact.digest,
         entry_kinds = node.entry_kinds or {},
         requirements = node.requirements or {},
         dependencies = node.dependencies or {},
-        metadata = artifact.metadata,
         resources = artifact.resources or {},
         entries = entries,
     }
@@ -296,28 +293,60 @@ local function source_slice_limit(content_limit: number): number
     return limit
 end
 
+local function push_slices(units: { unknown }, text: string, slice_limit: number, make_unit: (string, { [string]: unknown }) -> unknown)
+    local total = math.ceil(#text / slice_limit)
+    local index = 1
+    local offset = 1
+    while offset <= #text do
+        local last = math.min(#text, offset + slice_limit - 1)
+        table.insert(units, make_unit(string.sub(text, offset, last), {
+            index = index,
+            total = total,
+            offset_start = offset,
+            offset_end = last,
+            complete_entry_source = false,
+        }))
+        index = index + 1
+        offset = last + 1
+    end
+end
+
 local function review_units(artifact: ScanArtifact, slice_limit: number): { unknown }
     local units = {}
+    if artifact.metadata ~= nil then
+        local metadata_json = encode(artifact.metadata)
+        if #metadata_json <= slice_limit then
+            table.insert(units, { module_metadata = artifact.metadata })
+        else
+            push_slices(units, metadata_json, slice_limit, function(text, part)
+                return { module_metadata_json = text, module_metadata_part = part }
+            end)
+        end
+    end
     for _, entry in ipairs(artifact_entries(artifact)) do
         local source = entry_source(entry)
-        if source == "" or #source <= slice_limit then
+        local data_json = encode(data_without_source(entry))
+        if #data_json > slice_limit then
+            table.insert(units, {
+                id = entry.id,
+                kind = entry.kind,
+                meta = entry.meta,
+                data_parts = math.ceil(#data_json / slice_limit),
+            })
+            push_slices(units, data_json, slice_limit, function(text, part)
+                return { id = entry.id, kind = entry.kind, data_json = text, data_part = part }
+            end)
+            if source ~= "" then
+                push_slices(units, source, slice_limit, function(text, part)
+                    return { id = entry.id, kind = entry.kind, source = text, source_part = part }
+                end)
+            end
+        elseif source == "" or #source <= slice_limit then
             table.insert(units, entry_payload(entry, source, nil))
         else
-            local total = math.ceil(#source / slice_limit)
-            local index = 1
-            local offset = 1
-            while offset <= #source do
-                local last = math.min(#source, offset + slice_limit - 1)
-                table.insert(units, entry_payload(entry, string.sub(source, offset, last), {
-                    index = index,
-                    total = total,
-                    offset_start = offset,
-                    offset_end = last,
-                    complete_entry_source = false,
-                }))
-                index = index + 1
-                offset = last + 1
-            end
+            push_slices(units, source, slice_limit, function(text, part)
+                return entry_payload(entry, text, part)
+            end)
         end
     end
     return units
@@ -349,7 +378,7 @@ end
 
 local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChunk, entry_count: number): string
     local payload = {
-        artifact_tree = tree,
+        module_index = tree,
         review_chunk = {
             index = chunk.index,
             total = chunk.total,
@@ -364,10 +393,13 @@ local function build_user_prompt(node: ScanNode, tree: unknown, chunk: ReviewChu
         "Review chunk: " .. tostring(chunk.index) .. " of " .. tostring(chunk.total),
         "Content truncated: no",
         "",
-        "The artifact_tree is the full module entry/resource tree. The review_chunk",
-        "contains complete source for the entries or source slices assigned to this",
-        "chunk. Other chunks are reviewed separately, so do not report missing content",
-        "only because another chunk is not in this prompt.",
+        "The module_index lists the module requirements, dependencies, resources and",
+        "every entry id and kind with its source size. The review_chunk contains the",
+        "complete meta, data and source of the entries or slices assigned to this chunk;",
+        "an entry too large for one prompt arrives in parts (data_part, source_part).",
+        "One chunk also carries the module package metadata (module_metadata).",
+        "Every entry is reviewed in exactly one chunk, so do not report missing",
+        "content only because another chunk is not in this prompt.",
         "",
         "Module manifest, tree, and source JSON:",
         encode(payload),
@@ -536,7 +568,77 @@ local function append_findings(out: { ScanFinding }, seen: { [string]: boolean }
     end
 end
 
-function Scanner:review_module(node: ScanNode, artifact: ScanArtifact)
+function Scanner:review_chunk(node: ScanNode, tree: unknown, chunk: ReviewChunk, entry_count: number): (unknown?, ScanFinding?)
+    local p = prompt.new()
+    p:add_system(SYSTEM_PROMPT)
+    p:add_user(build_user_prompt(node, tree, chunk, entry_count))
+
+    local resp, err = self.llm.structured_output(REVIEW_SCHEMA, p, {
+        model = self.model,
+        max_tokens = self.max_tokens,
+    })
+    if err or not resp then
+        return nil, error_finding(node.module, node.version, "Security review unavailable",
+            "The LLM reviewer could not complete chunk " .. tostring(chunk.index) .. " of "
+                .. tostring(chunk.total) .. " for this module: " .. tostring(err or "empty response"),
+            node.module)
+    end
+    if type(resp.result) ~= "table" then
+        return nil, error_finding(node.module, node.version, "Security review response invalid",
+            "The LLM reviewer returned invalid structured output for chunk "
+                .. tostring(chunk.index) .. " of " .. tostring(chunk.total) .. ".",
+            node.module)
+    end
+    return resp.result, nil
+end
+
+type ChunkOutcome = { index: number, review: unknown?, failure: ScanFinding? }
+
+-- Runs the chunk reviews on a fixed number of workers. Returns the outcomes
+-- that arrived by the deadline, indexed by chunk, and whether the deadline
+-- ended the wait. Workers start no review after the deadline.
+function Scanner:review_chunks(node: ScanNode, tree: unknown, chunks: { ReviewChunk }, entry_count: number, deadline_ms: number?): ({ [number]: ChunkOutcome }, boolean)
+    local total = #chunks
+    local outcomes: { [number]: ChunkOutcome } = {}
+    local remaining = deadline_ms and (deadline_ms - now_ms()) or nil
+    if remaining ~= nil and remaining <= 0 then return outcomes, true end
+
+    local results = channel.new(total)
+    local next_index = 1
+    local stopped = false
+    local function worker()
+        while not stopped and next_index <= total do
+            local index = next_index
+            next_index = next_index + 1
+            local review, failure = self:review_chunk(node, tree, chunks[index], entry_count)
+            results:send({ index = index, review = review, failure = failure })
+        end
+    end
+    for _ = 1, math.min(M.REVIEW_CONCURRENCY, total) do
+        coroutine.spawn(worker)
+    end
+
+    local timer = remaining ~= nil and time.timer(tostring(remaining) .. "ms") or nil
+    local received = 0
+    local expired = false
+    while received < total do
+        local cases = { results:case_receive() }
+        if timer then table.insert(cases, timer:channel():case_receive()) end
+        local selected = channel.select(cases)
+        if selected.channel ~= results then
+            expired = true
+            break
+        end
+        local outcome = selected.value :: ChunkOutcome
+        outcomes[outcome.index] = outcome
+        received = received + 1
+    end
+    stopped = true
+    if timer then timer:stop() end
+    return outcomes, expired
+end
+
+function Scanner:review_module(node: ScanNode, artifact: ScanArtifact, deadline_ms: number?)
     if not self.llm or type(self.llm.structured_output) ~= "function" then
         return module_result(node, "error", "Security review unavailable.", {
             error_finding(node.module, node.version, "Security review unavailable",
@@ -546,49 +648,41 @@ function Scanner:review_module(node: ScanNode, artifact: ScanArtifact)
 
     local content_limit = tonumber(self.content_limit or M.DEFAULT_CONTENT_LIMIT) or M.DEFAULT_CONTENT_LIMIT
     local slice_limit = source_slice_limit(content_limit)
-    local tree = artifact_tree(node, artifact, slice_limit)
+    local tree = module_index(node, artifact, slice_limit)
     local chunks = build_review_chunks(artifact, content_limit)
     local entry_count = #artifact_entries(artifact)
     local findings: { ScanFinding } = {}
     local seen: { [string]: boolean } = {}
     local summaries: { string } = {}
     local declared_status = "clean"
+    local reviewed = 0
 
-    for _, chunk in ipairs(chunks) do
-        local p = prompt.new()
-        p:add_system(SYSTEM_PROMPT)
-        p:add_user(build_user_prompt(node, tree, chunk, entry_count))
-
-        local resp, err = self.llm.structured_output(REVIEW_SCHEMA, p, {
-            model = self.model,
-            max_tokens = self.max_tokens,
-        })
-        if err or not resp then
-            return module_result(node, "error", "Security review unavailable.", {
-                error_finding(node.module, node.version, "Security review unavailable",
-                    "The LLM reviewer could not complete chunk " .. tostring(chunk.index) .. " of "
-                        .. tostring(chunk.total) .. " for this module: " .. tostring(err or "empty response"),
-                    node.module),
-            })
+    local outcomes, expired = self:review_chunks(node, tree, chunks, entry_count, deadline_ms)
+    for index = 1, #chunks do
+        local outcome = outcomes[index]
+        if outcome and outcome.failure then
+            table.insert(findings, outcome.failure)
+        elseif outcome then
+            reviewed = reviewed + 1
+            local review = outcome.review :: { [string]: unknown }
+            append_findings(findings, seen, review.findings, node)
+            local chunk_status = normalize_status(review.status, findings)
+            if (STATUS_RANK[chunk_status] or 0) > (STATUS_RANK[declared_status] or 0) then
+                declared_status = chunk_status
+            end
+            local summary = trim(review.summary)
+            if summary ~= "" then table.insert(summaries, summary) end
         end
+    end
 
-        if type(resp.result) ~= "table" then
-            return module_result(node, "error", "Security review response was invalid.", {
-                error_finding(node.module, node.version, "Security review response invalid",
-                    "The LLM reviewer returned invalid structured output for chunk "
-                        .. tostring(chunk.index) .. " of " .. tostring(chunk.total) .. ".",
-                    node.module),
-            })
-        end
-
-        local review = resp.result :: { [string]: unknown }
-        append_findings(findings, seen, review.findings, node)
-        local chunk_status = normalize_status(review.status, findings)
-        if (STATUS_RANK[chunk_status] or 0) > (STATUS_RANK[declared_status] or 0) then
-            declared_status = chunk_status
-        end
-        local summary = trim(review.summary)
-        if summary ~= "" then table.insert(summaries, summary) end
+    if reviewed < #chunks then
+        local reason = expired and "The scan reached its time budget" or "The reviewer failed"
+        table.insert(findings, error_finding(node.module, node.version, "Module not fully reviewed",
+            reason .. " after " .. tostring(reviewed) .. " of " .. tostring(#chunks)
+                .. " chunks; the remaining content was not reviewed.", node.module))
+        local status = status_from_findings(findings) == "critical" and "critical" or "error"
+        return module_result(node, status, "Security review incomplete: " .. tostring(reviewed) .. " of "
+            .. tostring(#chunks) .. " chunks reviewed.", findings, expired and "TIMEOUT" or nil)
     end
 
     local status = normalize_status(declared_status, findings)
@@ -654,7 +748,7 @@ function Scanner:scan(args: unknown): (unknown?, unknown?)
                         "Keeper could not fetch the module manifest/source for review: " .. tostring(artifact_err or "unknown error")),
                 }))
             else
-                table.insert(modules, self:review_module(node, artifact))
+                table.insert(modules, self:review_module(node, artifact, started + self.time_budget_ms))
             end
         end
     end
@@ -670,9 +764,10 @@ function Scanner:scan(args: unknown): (unknown?, unknown?)
     }, nil
 end
 
-function M.run_worker(args)
-    local scanner = M.new() :: any
-    return scanner:scan(args)
+function M.run_worker(request)
+    request = request or {}
+    local scanner = M.new({ time_budget_ms = request.time_budget_ms }) :: any
+    return scanner:scan(request.args)
 end
 
 function M.scan(args, opts)
@@ -682,7 +777,8 @@ function M.scan(args, opts)
     local timer = time.timer(tostring(budget_ms) .. "ms")
     local deadline = timer:channel()
 
-    local future, start_err = executor:async(SCAN_WORKER, args)
+    local worker_budget_ms = math.floor(budget_ms * M.WORKER_BUDGET_PERCENT / 100)
+    local future, start_err = executor:async(SCAN_WORKER, { args = args, time_budget_ms = worker_budget_ms })
     if not future then
         timer:stop()
         return nil, start_err
@@ -710,5 +806,8 @@ function M.scan(args, opts)
 end
 
 M._build_user_prompt = build_user_prompt
+M._build_review_chunks = build_review_chunks
+M._module_index = module_index
+M._source_slice_limit = source_slice_limit
 
 return M
