@@ -67,6 +67,7 @@ function M.ensure(db)
     ]], "Failed to create chunks hash index")
     if err then return nil, err end
 
+    -- Invariant: an entry has full text rows exactly when it has chunk rows, one per chunk.
     ok, err = exec(db, [[
         CREATE VIRTUAL TABLE IF NOT EXISTS keeper_overlay_chunks_fts USING fts5(
             entry_id UNINDEXED,

@@ -3,6 +3,8 @@ local sql = require("sql")
 local uuid = require("uuid")
 local state_ops = require("state_ops")
 local state_reader = require("state_reader")
+local repo = require("repo")
+local time = require("time")
 local overlay_consts = require("overlay_consts")
 
 local TEST_BRANCH = nil
@@ -319,6 +321,88 @@ local function define_tests()
 
                 tx:rollback()
                 db:release()
+            end)
+        end)
+
+        describe("full text rows follow chunk rows", function()
+            local function count(db, statement, args)
+                local rows = db:query(statement, args) or {}
+                return tonumber(rows[1] and rows[1].n) or 0
+            end
+
+            local function orphan_full_text(db, branch)
+                return count(db, [[
+                    SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts f
+                    WHERE f.branch = ? AND NOT EXISTS (
+                        SELECT 1 FROM keeper_overlay_chunks c WHERE c.entry_id = f.entry_id AND c.branch = f.branch)
+                ]], {branch})
+            end
+
+            it("finds only the new text, once, after an edit, a revert and a set", function()
+                local branch = "ops-revert-" .. uuid.v4():sub(1, 8)
+                local entry_id = make_entry_id("revert_" .. uuid.v4():sub(1, 8))
+                local function set(definition)
+                    local db = must_db()
+                    local tx = must_tx(db)
+                    local _, err = state_ops.execute(tx, { make_set_entry_cmd(entry_id, "function.lua", definition, nil, branch) })
+                    if err then tx:rollback() else tx:commit() end
+                    db:release()
+                    return err
+                end
+                local function found(marker)
+                    local entries = state_reader.for_branch(branch):with_search(marker):all()
+                    return #(entries or {})
+                end
+
+                local base_err = set("zebrafinch alphabase")
+                local baseline_at = time.now():format("RFC3339Nano")
+                local edit_err = set("quokkaedit betaedit")
+                local stats, revert_err = repo.revert_to_phase_baseline("cs-" .. uuid.v4(), branch, baseline_at)
+                local check = must_db()
+                local orphans_after_revert = orphan_full_text(check, branch)
+                check:release()
+                local set_err = set("narwhalfresh gammafresh")
+                local old_hits, edit_hits, fresh_hits = found("zebrafinch"), found("quokkaedit"), found("narwhalfresh")
+                cleanup_test_data(branch)
+
+                test.is_nil(base_err)
+                test.is_nil(edit_err)
+                test.is_nil(revert_err)
+                test.not_nil(stats)
+                test.is_nil(set_err)
+                test.eq(orphans_after_revert, 0)
+                test.eq(old_hits, 0)
+                test.eq(edit_hits, 0)
+                test.eq(fresh_hits, 1)
+            end)
+
+            it("revert clears the full text rows of chunks it deletes from older entries", function()
+                local branch = "ops-revert-" .. uuid.v4():sub(1, 8)
+                local entry_id = make_entry_id("older_" .. uuid.v4():sub(1, 8))
+                local before, baseline_at, after = "2026-04-20T10:00:00.000Z", "2026-04-20T11:00:00.000Z", "2026-04-20T12:00:00.000Z"
+                local db = must_db()
+                db:execute("INSERT INTO keeper_overlay_entries (id, branch, kind, deleted, created_at, updated_at) VALUES (?, ?, 'function.lua', 0, ?, ?)",
+                    {entry_id, branch, before, before})
+                for _, row in ipairs({{before, "earlytext"}, {after, "latetext"}}) do
+                    db:execute("INSERT INTO keeper_overlay_chunks (entry_id, branch, chunk_type, content, content_hash, created_at) VALUES (?, ?, 'definition', ?, ?, ?)",
+                        {entry_id, branch, row[2], "hash-" .. row[2], row[1]})
+                    db:execute("INSERT INTO keeper_overlay_chunks_fts (entry_id, branch, content) VALUES (?, ?, ?)", {entry_id, branch, row[2]})
+                end
+                db:release()
+
+                local stats, revert_err = repo.revert_to_phase_baseline("cs-" .. uuid.v4(), branch, baseline_at)
+                local check = must_db()
+                local orphans = orphan_full_text(check, branch)
+                local late_rows = count(check, "SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ? AND content = 'latetext'", {branch})
+                local early_rows = count(check, "SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ? AND content = 'earlytext'", {branch})
+                check:release()
+                cleanup_test_data(branch)
+
+                test.is_nil(revert_err)
+                test.not_nil(stats)
+                test.eq(late_rows, 0)
+                test.eq(early_rows, 1)
+                test.eq(orphans, 0)
             end)
         end)
 
