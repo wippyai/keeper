@@ -1001,8 +1001,8 @@ end
 -- with no prior in-phase edits and all new rows have created_at > since_at):
 --   - keeper_overlay_entries on `state_branch` with created_at > since_at are
 --     deleted. FK CASCADE removes their chunks/attributes/edges.
---   - keeper_overlay_chunks_fts: rows for the deleted entries are purged
---     (non-FK virtual table).
+--   - keeper_overlay_chunks_fts: rows of every entry that loses its row or a
+--     chunk are purged and rebuilt from the surviving chunks (non-FK virtual table).
 --   - keeper_overlay_chunks on `state_branch` with created_at > since_at but
 --     whose parent entry survived are deleted. Recovers in-phase chunks
 --     appended to pre-existing entries.
@@ -1041,11 +1041,15 @@ function M.revert_to_phase_baseline(changeset_id, state_branch, since_at)
         fs_content = 0, fs_deletes = 0, journal = 0,
     }
 
-    -- Collect entry ids slated for deletion so we can clean the non-FK FTS table.
+    -- Full text rows exist only for entries with chunks. Clear them for every entry
+    -- that loses its row or any chunk, since the full text table has no foreign key.
     local entry_rows, entry_err = tx:query([[
         SELECT id FROM keeper_overlay_entries
         WHERE branch = ? AND created_at > ?
-    ]], { state_branch, since_at })
+        UNION
+        SELECT entry_id AS id FROM keeper_overlay_chunks
+        WHERE branch = ? AND created_at > ?
+    ]], { state_branch, since_at, state_branch, since_at })
     if entry_err then
         tx:rollback()
         db:release()
@@ -1090,6 +1094,20 @@ function M.revert_to_phase_baseline(changeset_id, state_branch, since_at)
             return nil, "revert: " .. step.key .. ": " .. tostring(step_err)
         end
         stats[step.key] = (res and res.rows_affected) or 0
+    end
+
+    -- Surviving chunks of the affected entries are indexed again.
+    for _, r in ipairs(entry_rows or {}) do
+        local _, index_err = tx:execute([[
+            INSERT INTO keeper_overlay_chunks_fts (entry_id, branch, content)
+            SELECT entry_id, branch, content FROM keeper_overlay_chunks
+            WHERE branch = ? AND entry_id = ?
+        ]], { state_branch, r.id })
+        if index_err then
+            tx:rollback()
+            db:release()
+            return nil, "revert: fts reindex: " .. tostring(index_err)
+        end
     end
 
     local _, commit_err = tx:commit()

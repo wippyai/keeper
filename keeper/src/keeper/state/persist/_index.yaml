@@ -82,10 +82,12 @@ entries:
     source: file://ops_test.lua
     modules:
       - sql
+      - time
       - uuid
     imports:
       overlay_consts: keeper.state:consts
       state_ops: keeper.state.persist:ops
+      repo: keeper.changeset.persist:repo
       state_reader: keeper.state.persist:reader
       test: wippy.test:test
     method: define_tests
