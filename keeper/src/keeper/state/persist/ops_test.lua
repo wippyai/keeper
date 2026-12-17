@@ -269,6 +269,44 @@ local function define_tests()
                 end
             end)
 
+            it("searches full text only for entries that already have chunks", function()
+                local db = must_db()
+                local tx = must_tx(db)
+                local full_text_deletes = 0
+                local spy = {
+                    query = function(_, statement, params) return tx:query(statement, params) end,
+                    execute = function(_, statement, params)
+                        if statement:find("DELETE FROM keeper_overlay_chunks_fts", 1, true) then
+                            full_text_deletes = full_text_deletes + 1
+                        end
+                        return tx:execute(statement, params)
+                    end,
+                }
+                local entry_id = make_entry_id("set_fts_" .. uuid.v4():sub(1, 8))
+
+                local created, create_err = state_ops.execute(spy, {
+                    make_set_entry_cmd(entry_id, "function.lua", "definition v1", nil, TEST_BRANCH)
+                })
+                local deletes_after_create = full_text_deletes
+                local updated, update_err = state_ops.execute(spy, {
+                    make_set_entry_cmd(entry_id, "function.lua", "definition v2", nil, TEST_BRANCH)
+                })
+                local rows, rows_err = tx:query(
+                    "SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE entry_id = ? AND branch = ?",
+                    {entry_id, TEST_BRANCH})
+                tx:rollback()
+                db:release()
+
+                test.is_nil(create_err)
+                test.not_nil(created)
+                test.eq(deletes_after_create, 0)
+                test.is_nil(update_err)
+                test.not_nil(updated)
+                test.eq(full_text_deletes, 1)
+                test.is_nil(rows_err)
+                test.eq(rows[1].n, 1)
+            end)
+
             it("rejects entry missing required fields", function()
                 local db = must_db()
                 local tx = must_tx(db)

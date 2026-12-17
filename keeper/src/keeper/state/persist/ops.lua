@@ -68,15 +68,25 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
         execution.reset_edges[source_key(p.id, branch)] = {}
     end
 
-    tx:execute([[
+    local chunk_reset, chunk_reset_err = tx:execute([[
         DELETE FROM keeper_overlay_chunks
         WHERE entry_id = ? AND branch = ?
     ]], {p.id, branch})
+    if chunk_reset_err then
+        return nil, "Entry chunk reset failed: " .. chunk_reset_err
+    end
 
-    tx:execute([[
-        DELETE FROM keeper_overlay_chunks_fts
-        WHERE entry_id = ? AND branch = ?
-    ]], {p.id, branch})
+    -- The full text index has no index on entry_id, so each delete scans the whole
+    -- table. Only an entry that held chunks has rows to remove.
+    if type(chunk_reset) == "table" and (tonumber(chunk_reset.rows_affected) or 0) > 0 then
+        local _, fts_reset_err = tx:execute([[
+            DELETE FROM keeper_overlay_chunks_fts
+            WHERE entry_id = ? AND branch = ?
+        ]], {p.id, branch})
+        if fts_reset_err then
+            return nil, "Entry full text reset failed: " .. fts_reset_err
+        end
+    end
 
     success, err = tx:execute([[
         INSERT INTO keeper_overlay_chunks
