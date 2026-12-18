@@ -12,6 +12,7 @@ entries:
     modules:
       - uuid
       - time
+      - registry
     imports:
       state_consts: keeper.state:consts
     method: state_client
@@ -33,3 +34,15 @@ entries:
     lifecycle:
       auto_start: true
     
+  # keeper.state:client_test
+  - name: client_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: state
+    source: file://client_test.lua
+    imports:
+      state_client: keeper.state:client
+      state_consts: keeper.state:consts
+      test: wippy.test:test
+    method: define_tests

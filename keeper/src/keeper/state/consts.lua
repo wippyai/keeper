@@ -14,7 +14,12 @@ local consts = {
     OPERATIONS = {
         SYNC_BRANCH = "sync_branch",
         GET_STATE = "get_state",
+        WAIT_SYNCED = "wait_synced",
     },
+
+    -- A reader that needs the state view to reflect a registry version waits this long for a rebuild that can run
+    -- 170 s on one CPU while a first start installs modules.
+    WAIT_SYNCED_TIMEOUT = "300s",
 
     DATABASE = {
         RESOURCE_ID = "keeper.state:db",
