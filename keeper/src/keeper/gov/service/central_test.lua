@@ -69,6 +69,83 @@ local function apply(id, respond_to)
 end
 
 local function define_tests()
+    test.describe("gov.service.central queue", function()
+        test.it("runs a mutation that arrives while another runs once the first has exited", function()
+            local _, sent, spawned = run_steps({
+                { channel = "inbox", value = command(apply("first", "reply.first"), "caller.first") },
+                { channel = "inbox", value = command(apply("second", "reply.second"), "caller.second") },
+                { channel = "events", value = exit("worker-1", { value = { success = true, version = "version-after" } }) },
+                { channel = "events", value = exit("worker-2", { value = { success = true, version = "version-after" } }) },
+            })
+            test.eq(#spawned, 2)
+            test.eq(#sent, 2)
+            test.eq(sent[1].topic, "reply.first")
+            test.is_true(sent[1].body.success)
+            test.eq(sent[2].to, "caller.second")
+            test.eq(sent[2].topic, "reply.second")
+            test.eq(sent[2].body.request_id, "second")
+            test.is_true(sent[2].body.success)
+        end)
+
+        test.it("starts queued mutations in arrival order", function()
+            local _, sent, spawned = run_steps({
+                { channel = "inbox", value = command(apply("first", "reply.first"), "caller.first") },
+                { channel = "inbox", value = command(apply("second", "reply.second"), "caller.second") },
+                { channel = "inbox", value = command(apply("third", "reply.third"), "caller.third") },
+                { channel = "events", value = exit("worker-1", { value = { success = true, version = "version-after" } }) },
+                { channel = "events", value = exit("worker-2", { value = { success = true, version = "version-after" } }) },
+                { channel = "events", value = exit("worker-3", { value = { success = true, version = "version-after" } }) },
+            })
+            test.eq(#spawned, 3)
+            test.eq(sent[1].topic, "reply.first")
+            test.eq(sent[2].topic, "reply.second")
+            test.eq(sent[3].topic, "reply.third")
+        end)
+
+        test.it("starts the next mutation after the running one failed", function()
+            local _, sent, spawned = run_steps({
+                { channel = "inbox", value = command(apply("first", "reply.first"), "caller.first") },
+                { channel = "inbox", value = command(apply("second", "reply.second"), "caller.second") },
+                { channel = "events", value = exit("worker-1", { error = "worker failed" }) },
+                { channel = "events", value = exit("worker-2", { value = { success = true, version = "version-after" } }) },
+            })
+            test.eq(#spawned, 2)
+            test.is_false(sent[1].body.success)
+            test.is_true(sent[2].body.success)
+        end)
+
+        test.it("answers a queued mutation whose caller already stopped waiting without running it", function()
+            local expired = apply("late", "reply.late")
+            expired.deadline = 50
+            local _, sent, spawned = run_steps({
+                { channel = "inbox", value = command(apply("first", "reply.first"), "caller.first") },
+                { channel = "inbox", value = command(expired, "caller.late") },
+                { channel = "events", value = exit("worker-1", { value = { success = true, version = "version-after" } }) },
+            })
+            test.eq(#spawned, 1)
+            test.eq(#sent, 2)
+            test.eq(sent[2].topic, "reply.late")
+            test.is_false(sent[2].body.success)
+            test.is_true(sent[2].body.message:find(consts.ERRORS.OPERATION_IN_PROGRESS, 1, true) ~= nil)
+        end)
+
+        test.it("rejects the queued mutations when cancellation starts the drain", function()
+            local _, sent, spawned = run_steps({
+                { channel = "inbox", value = command(apply("first", "reply.first"), "caller.first") },
+                { channel = "inbox", value = command(apply("second", "reply.second"), "caller.second") },
+                { channel = "events", value = { kind = "cancel" } },
+                { channel = "events", value = exit("worker-1", { value = { success = true, version = "version-after" } }) },
+            })
+            test.eq(#spawned, 1)
+            test.eq(#sent, 2)
+            test.eq(sent[1].topic, "reply.second")
+            test.is_false(sent[1].body.success)
+            test.is_true(sent[1].body.message:find(consts.ERRORS.OPERATION_IN_PROGRESS, 1, true) ~= nil)
+            test.eq(sent[2].topic, "reply.first")
+            test.is_true(sent[2].body.success)
+        end)
+    end)
+
     test.describe("gov.service.central drain", function()
         test.it("delivers the success reply once when cancel arrives before worker exit", function()
             local result, sent, spawned = run_steps({

@@ -18,6 +18,7 @@ type GovMessage = {
     respond_to: string?,
     changeset: unknown?,
     version_id: string?,
+    deadline: number?,
 }
 
 type DispatchSpec = {
@@ -134,6 +135,9 @@ local function send_and_wait(message: GovMessage, timeout: string?)
 
     local response_channel_name = generate_channel_name()
     message.respond_to = response_channel_name
+    -- The coordinator drops a queued request whose caller has stopped waiting.
+    local waiting, parse_err = time.parse_duration(timeout)
+    if waiting and not parse_err then message.deadline = time.now():unix() + math.floor(waiting:seconds()) end
     local response_channel = process.listen(response_channel_name)
 
     local ok = process.send(tostring(consts.PROCESS_NAME), tostring(consts.TOPICS.COMMANDS), message)

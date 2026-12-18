@@ -13,6 +13,7 @@ local PROCESS_NAME: string = tostring(consts.PROCESS_NAME)
 local PROCESS_HOST: string = tostring(consts.PROCESS_HOST)
 local TOPIC_RESPONSE: string = tostring(consts.TOPICS.RESPONSE)
 
+
 local function response_topic(payload)
     if type(payload) == "table" and type(payload.respond_to) == "string" and payload.respond_to ~= "" then
         return payload.respond_to
@@ -43,6 +44,7 @@ local function init_state()
         registry_changes_pending = false,
         filesystem_changes_pending = false,
         pending_operations = {},
+        queue = {},
         draining = false,
         last_operation_type = nil,
         last_download_version = nil
@@ -93,6 +95,8 @@ local function handle_get_state(state, payload, from)
     })
 end
 
+local start_next
+
 local function finalize_operation(state, worker_pid, operation, response)
     if operation.from and operation.respond_to then
         process.send(tostring(operation.from), tostring(operation.respond_to), response)
@@ -100,6 +104,7 @@ local function finalize_operation(state, worker_pid, operation, response)
     state.operation_in_progress = false
     state.current_operation = nil
     state.pending_operations[worker_pid] = nil
+    start_next(state)
 end
 
 local function maybe_propagate_version(state, new_version)
@@ -109,20 +114,19 @@ local function maybe_propagate_version(state, new_version)
     propagate_version_change(old_version, new_version)
 end
 
-local function reject_if_busy(state, payload, from)
-    if not state.operation_in_progress then return false end
+local function reject_busy(state, payload, from)
+    local blocking = state.current_operation or payload.operation
     log:warn("Rejecting request - operation already in progress", {
-        current_operation = state.current_operation,
+        current_operation = blocking,
         requested = payload.operation,
         requester = from,
     })
     reply_to(payload, from, {
         success = false,
-        message = consts.ERRORS.OPERATION_IN_PROGRESS .. ": " .. state.current_operation,
+        message = consts.ERRORS.OPERATION_IN_PROGRESS .. ": " .. tostring(blocking),
         error = "Please try again later",
         request_id = payload.id,
     })
-    return true
 end
 
 -- Spec describes one async governance operation. Fields:
@@ -132,9 +136,7 @@ end
 --   spawn_payload  function(payload) -> table passed to process.spawn_monitored
 --   extra_log      optional function(payload) -> table of extra "Starting" log fields
 --   stage          optional stage tag stored on pending_operations (e.g. "upload")
-local function dispatch_operation(state, payload, from, spec)
-    if reject_if_busy(state, payload, from) then return end
-
+local function start_operation(state, payload, from, spec)
     state.operation_in_progress  = true
     state.current_operation      = spec.operation
     state.operation_start_time   = time.now():unix()
@@ -183,6 +185,44 @@ local function dispatch_operation(state, payload, from, spec)
         worker_pid = worker_pid,
         host       = consts.PROCESS_HOST,
     })
+end
+
+-- An operation that arrives while another runs waits for its turn, in arrival order. A caller that stopped
+-- waiting (its deadline passed) is answered instead of run, and a draining coordinator turns the request away.
+local function dispatch_operation(state, payload, from, spec)
+    if not state.operation_in_progress then
+        start_operation(state, payload, from, spec)
+        return
+    end
+    if state.draining then
+        reject_busy(state, payload, from)
+        return
+    end
+    state.queue[#state.queue + 1] = { payload = payload, from = from, spec = spec }
+    log:info("Operation queued behind the running one", {
+        current_operation = state.current_operation,
+        requested = payload.operation,
+        request_id = payload.id,
+        queued = #state.queue,
+    })
+end
+
+start_next = function(state)
+    while not state.operation_in_progress and not state.draining and #state.queue > 0 do
+        local entry = table.remove(state.queue, 1)
+        local deadline = tonumber(entry.payload.deadline)
+        if deadline and deadline <= time.now():unix() then
+            reject_busy(state, entry.payload, entry.from)
+        else
+            start_operation(state, entry.payload, entry.from, entry.spec)
+        end
+    end
+end
+
+local function reject_queued(state)
+    local waiting = state.queue
+    state.queue = {}
+    for _, entry in ipairs(waiting) do reject_busy(state, entry.payload, entry.from) end
 end
 
 local function worker_payload(payload, extra)
@@ -496,6 +536,7 @@ local function run_loop()
             if event.kind == process.event.CANCEL then
                 if not state.draining then
                     state.draining = true
+                    reject_queued(state)
                     if next(state.pending_operations) then
                         log:info("Cancellation requested; draining active governance operation", {
                             pending_operations = 1,
