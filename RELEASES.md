@@ -1,6 +1,6 @@
 # Release Notes
 
-## keeper/keeper 0.5.126
+## keeper/keeper 0.5.131
 
 Applying a registry change no longer waits for the state rebuild, so installs
 on slow machines no longer log a false "Failed to sync registry changes to
