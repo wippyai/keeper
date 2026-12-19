@@ -16,6 +16,20 @@ state_ops.COMMAND = {
     DELETE_ATTRIBUTE = "delete_attribute",
 }
 
+-- A search row carries the chunk_id of the chunk it indexes as its rowid, so the rows of an entry are found
+-- through the chunk index and never by scanning the search table.
+state_ops.SQL = {
+    DELETE_ENTRY_SEARCH_ROWS = [[
+        DELETE FROM keeper_overlay_chunks_fts
+        WHERE rowid IN (SELECT chunk_id FROM keeper_overlay_chunks WHERE entry_id = ? AND branch = ?)
+    ]],
+    INDEX_ENTRY_SEARCH_ROWS = [[
+        INSERT INTO keeper_overlay_chunks_fts (rowid, entry_id, branch, content)
+        SELECT chunk_id, entry_id, branch, content FROM keeper_overlay_chunks
+        WHERE entry_id = ? AND branch = ?
+    ]],
+}
+
 local handlers = {}
 
 local function source_key(source_id, branch)
@@ -38,6 +52,11 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
     local def_hash, err = hash.sha256(tostring(p.definition))
     if err then
         return nil, "Definition hash failed: " .. err
+    end
+
+    local _, search_reset_err = tx:execute(state_ops.SQL.DELETE_ENTRY_SEARCH_ROWS, {p.id, branch})
+    if search_reset_err then
+        return nil, "Entry search reset failed: " .. search_reset_err
     end
 
     local success, err = tx:execute([[
@@ -73,11 +92,6 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
         WHERE entry_id = ? AND branch = ?
     ]], {p.id, branch})
 
-    tx:execute([[
-        DELETE FROM keeper_overlay_chunks_fts
-        WHERE entry_id = ? AND branch = ?
-    ]], {p.id, branch})
-
     success, err = tx:execute([[
         INSERT INTO keeper_overlay_chunks
         (entry_id, branch, chunk_type, content, content_hash, created_at)
@@ -92,16 +106,6 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
 
     if err then
         return nil, "Definition chunk insert failed: " .. err
-    end
-
-    success, err = tx:execute([[
-        INSERT INTO keeper_overlay_chunks_fts
-        (entry_id, branch, content)
-        VALUES (?, ?, ?)
-    ]], {p.id, branch, p.definition})
-
-    if err then
-        return nil, "Definition FTS insert failed: " .. err
     end
 
     if p.content and p.content ~= "" then
@@ -125,16 +129,11 @@ handlers[state_ops.COMMAND.SET_ENTRY] = function(tx, cmd, execution)
         if err then
             return nil, "Content chunk insert failed: " .. err
         end
+    end
 
-        success, err = tx:execute([[
-            INSERT INTO keeper_overlay_chunks_fts
-            (entry_id, branch, content)
-            VALUES (?, ?, ?)
-        ]], {p.id, branch, p.content})
-
-        if err then
-            return nil, "Content FTS insert failed: " .. err
-        end
+    success, err = tx:execute(state_ops.SQL.INDEX_ENTRY_SEARCH_ROWS, {p.id, branch})
+    if err then
+        return nil, "Entry search insert failed: " .. err
     end
 
     if p.attributes and type(p.attributes) == "table" then
