@@ -140,6 +140,18 @@ function M.ensure(db)
     return true, nil
 end
 
+-- Rebuilds the search rows from the chunks, each keyed by its chunk_id.
+function M.reindex_search(db)
+    local _, err = db:execute("DELETE FROM keeper_overlay_chunks_fts")
+    if err then return nil, "Failed to clear search rows: " .. err end
+    _, err = db:execute([[
+        INSERT INTO keeper_overlay_chunks_fts (rowid, entry_id, branch, content)
+        SELECT chunk_id, entry_id, branch, content FROM keeper_overlay_chunks
+    ]])
+    if err then return nil, "Failed to index search rows: " .. err end
+    return true, nil
+end
+
 function M.drop(db)
     db:execute("DROP TABLE IF EXISTS keeper_overlay_edges")
     db:execute("DROP TABLE IF EXISTS keeper_overlay_attributes")
