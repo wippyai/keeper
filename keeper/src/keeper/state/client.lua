@@ -1,6 +1,7 @@
 local consts = require("state_consts")
 local uuid = require("uuid")
 local time = require("time")
+local registry = require("registry")
 
 local state_client = {}
 
@@ -12,7 +13,7 @@ local function generate_channel_name()
     return "state.response." .. id
 end
 
-local function send_and_wait(message, timeout)
+local function send_and_wait(message, timeout, timed_out)
     timeout = timeout or "5s"
 
     local response_channel_name = generate_channel_name()
@@ -32,7 +33,7 @@ local function send_and_wait(message, timeout)
     })
 
     if result.channel == timeout_ch then
-        return nil, "Operation timed out after " .. timeout
+        return nil, timed_out or ("Operation timed out after " .. timeout)
     end
 
     local response = result.value
@@ -65,6 +66,35 @@ function state_client.sync_branch(branch, entry_ids, timeout)
     end
 
     return true, nil
+end
+
+-- Waits until the state view reflects registry version `version`. The wait belongs to the reader: a timeout says
+-- the view is still catching up, not that the registry change failed.
+function state_client.wait_synced(version, timeout)
+    if version == nil then
+        return nil, "version parameter required"
+    end
+    timeout = timeout or consts.WAIT_SYNCED_TIMEOUT
+
+    local response, err = send_and_wait({
+        operation = consts.OPERATIONS.WAIT_SYNCED,
+        version = version,
+    }, timeout, "The state view is still catching up with registry version " .. tostring(version) ..
+        " after " .. timeout .. "; retry shortly")
+    if not response then
+        return nil, err
+    end
+
+    return response.version, nil
+end
+
+-- Waits until the state view reflects the registry as it is now.
+function state_client.wait_current(timeout)
+    local version, err = registry.current_version()
+    if err or not version then
+        return nil, "Failed to read the current registry version: " .. tostring(err)
+    end
+    return state_client.wait_synced(version:id(), timeout)
 end
 
 return state_client

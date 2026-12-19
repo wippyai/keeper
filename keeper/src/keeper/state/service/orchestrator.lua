@@ -33,6 +33,42 @@ local function respond_to_changes(responses, result)
     end
 end
 
+local function reply_to_waiter(waiter, body)
+    process.send(waiter.from, waiter.respond_to, body)
+end
+
+local function synced_to(state, version)
+    local synced = tonumber(state.last_sync_version)
+    return state.database_ready and synced ~= nil and synced >= version
+end
+
+local function is_idle(state)
+    return state.reconcile_worker_pid == nil and state.sync_worker_pid == nil and state.pending_version == nil
+end
+
+local function fail_waiters(state, error_msg)
+    for _, waiter in ipairs(state.waiters) do
+        reply_to_waiter(waiter, { success = false, error = "state synchronization failed: " .. tostring(error_msg) })
+    end
+    state.waiters = {}
+end
+
+-- Answers the readers whose version the state reached; returns the highest version a reader still waits for.
+local function release_waiters(state)
+    local remaining = {}
+    local wanted = nil
+    for _, waiter in ipairs(state.waiters) do
+        if synced_to(state, waiter.version) then
+            reply_to_waiter(waiter, { success = true, version = state.last_sync_version })
+        else
+            table.insert(remaining, waiter)
+            if wanted == nil or waiter.version > wanted then wanted = waiter.version end
+        end
+    end
+    state.waiters = remaining
+    return wanted
+end
+
 local function spawn_reconciliation(state)
     if state.reconcile_worker_pid or state.sync_worker_pid then
         return
@@ -107,6 +143,10 @@ local function handle_worker_exit(state, event)
             version = result.version,
             changes_made = result.changes_made
         })
+        local wanted = release_waiters(state)
+        if wanted ~= nil and (state.pending_version == nil or wanted > state.pending_version) then
+            state.pending_version = wanted
+        end
         if state.pending_version ~= nil and state.pending_version ~= result.version then
             spawn_reconciliation(state)
         else
@@ -122,6 +162,7 @@ local function handle_worker_exit(state, event)
             respond_to_changes(state.pending_responses, result)
             state.pending_responses = {}
             state.pending_version = nil
+            fail_waiters(state, error_msg)
             if error_msg:find("no such table") then
                 error("Tables not ready: " .. error_msg)
             end
@@ -167,6 +208,36 @@ local function handle_get_state(state, from, request_id, respond_to)
         request_id = request_id,
         timestamp = time.now():format("RFC3339Nano")
     })
+end
+
+local function handle_wait_synced(state, from, payload)
+    local respond_to = payload.respond_to or consts.TOPICS.RESPONSE
+    local version = tonumber(payload.version)
+    if not version then
+        process.send(from, respond_to, { success = false, error = "version parameter required" })
+        return
+    end
+    local current, err = registry.current_version()
+    if err or not current then
+        process.send(from, respond_to, { success = false, error = "Failed to get current registry version: " .. tostring(err) })
+        return
+    end
+    if version > tonumber(current:id()) then
+        process.send(from, respond_to, { success = false, error = "registry version " .. tostring(version) .. " does not exist" })
+        return
+    end
+
+    local waiter = { from = from, respond_to = respond_to, version = version }
+    if synced_to(state, version) then
+        reply_to_waiter(waiter, { success = true, version = state.last_sync_version })
+        return
+    end
+    table.insert(state.waiters, waiter)
+    -- Nobody notified the orchestrator of this version (or the last rebuild failed): rebuild up to the registry.
+    if is_idle(state) then
+        state.pending_version = version
+        spawn_reconciliation(state)
+    end
 end
 
 local function handle_sync_branch(state, from, payload)
@@ -244,6 +315,7 @@ local function handle_registry_change(state, from, payload)
     elseif #changeset == 0 then
         state.last_sync_version = version
         state.last_sync_time = time.now():format("RFC3339Nano")
+        release_waiters(state)
         respond_to_changes(state.pending_responses, { success = true, changes_made = false, version = version })
         state.pending_responses = {}
         state.pending_version = nil
@@ -269,7 +341,8 @@ local function run()
         last_sync_time = nil,
         pending_version = nil,
         pending_responses = {},
-        worker_responses = {}
+        worker_responses = {},
+        waiters = {}
     }
 
     local db, err = sql.get(consts.DATABASE.RESOURCE_ID)
@@ -321,6 +394,8 @@ local function run()
                     handle_get_state(state, from, payload.id, payload.respond_to)
                 elseif payload.operation == consts.OPERATIONS.SYNC_BRANCH then
                     handle_sync_branch(state, from, payload)
+                elseif payload.operation == consts.OPERATIONS.WAIT_SYNCED then
+                    handle_wait_synced(state, from, payload)
                 else
                     log:warn("Unknown operation", { operation = payload.operation, from = from })
                     process.send(from, payload.respond_to or consts.TOPICS.RESPONSE, {

@@ -1,5 +1,6 @@
 local audit = require("audit")
 local changeset_repo = require("changeset_repo")
+local state_client = require("state_client")
 local state_reader = require("state_reader")
 local materialize = require("materialize")
 local entry_lib = require("entry_lib")
@@ -621,6 +622,9 @@ local function do_handler(params)
     if not params or not params.mode then
         return nil, "mode is required (tree, summary, entries)"
     end
+
+    local _, sync_err = state_client.wait_current()
+    if sync_err then return nil, sync_err end
 
     local result, err
     if params.mode == "tree" then

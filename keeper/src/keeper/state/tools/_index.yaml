@@ -153,6 +153,7 @@ entries:
       changeset_repo: keeper.changeset.persist:repo
       entry_lib: keeper.state.tools:entry_lib
       materialize: keeper.state.persist:materialize
+      state_client: keeper.state:client
       state_reader: keeper.state.persist:reader
       summarize: keeper.internal.llm:summarize
     method: handler
@@ -388,6 +389,7 @@ entries:
     source: file://test.lua
     modules:
       - uuid
+      - registry
     imports:
       apply: keeper.state.tools:apply
       branch: keeper.state.tools:branch
@@ -402,6 +404,7 @@ entries:
       gov_consts: keeper.gov:consts
       push: keeper.state.tools:push
       reset: keeper.state.tools:reset
+      state_consts: keeper.state:consts
       state_reader: keeper.state.persist:reader
       test: wippy.test:test
     method: define_tests

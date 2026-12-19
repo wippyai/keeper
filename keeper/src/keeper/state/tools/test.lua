@@ -15,6 +15,8 @@ local gov_consts = require("gov_consts")
 local state_reader = require("state_reader")
 local changeset_repo = require("changeset_repo")
 local changeset_consts = require("changeset_consts")
+local registry = require("registry")
+local state_consts = require("state_consts")
 
 local function define_tests()
     describe("Agent Tools", function()
@@ -977,6 +979,78 @@ entries:
                 test.eq(added[1].id, "ns:a")
                 test.eq(added[2].id, "ns:m")
                 test.eq(added[3].id, "ns:z")
+            end)
+        end)
+
+        describe("readers of main wait for the state view", function()
+            local mocked = {}
+            local function mock(path, replacement)
+                test.mock(path, replacement)
+                mocked[#mocked + 1] = path
+            end
+            test.after_each(function()
+                for i = #mocked, 1, -1 do test.restore_mock(mocked[i]) end
+                mocked = {}
+            end)
+
+            -- The state orchestrator answers every command with `reply`; the commands it received are returned.
+            local function restore_mocks()
+                for i = #mocked, 1, -1 do test.restore_mock(mocked[i]) end
+                mocked = {}
+            end
+
+            local function orchestrator_replies(reply)
+                local commands = {}
+                mock("process.send", function(_, topic, body)
+                    if topic == state_consts.TOPICS.COMMANDS then commands[#commands + 1] = body end
+                    return true
+                end)
+                mock("channel.select", function() return { channel = "orchestrator", value = reply } end)
+                return commands
+            end
+
+            it("compare asks for the current registry version before it reads main", function()
+                local commands = orchestrator_replies({ success = true, version = 1 })
+                local result, err = compare.handler({ mode = "tree", source = "main", target = "main", full = true })
+                restore_mocks()
+                test.is_nil(err)
+                test.not_nil(result)
+                test.eq(commands[1].operation, state_consts.OPERATIONS.WAIT_SYNCED)
+                test.eq(commands[1].version, registry.current_version():id())
+            end)
+
+            it("compare reports a state view that cannot catch up and reads nothing", function()
+                orchestrator_replies({ success = false, error = "state synchronization failed: write failed" })
+                local result, err = compare.handler({ mode = "tree", source = "main", target = "main", full = true })
+                restore_mocks()
+                test.is_nil(result)
+                test.is_true(tostring(err):find("write failed", 1, true) ~= nil)
+            end)
+
+            it("push asks for the current registry version before it diffs against main", function()
+                local cs_id = "push-wait-" .. uuid.v7()
+                local ws, cerr = changeset_repo.create_changeset({
+                    changeset_id     = cs_id,
+                    title            = "push waits for the state view",
+                    kind             = changeset_consts.KINDS.SESSION,
+                    actor_id         = "test.state_tools",
+                    state_branch     = changeset_consts.branch_for(cs_id),
+                    scratch_fs_path  = cs_id .. "/",
+                    baseline_version = "0",
+                    baseline_fs_hash = "",
+                })
+                test.is_nil(cerr)
+                local commands = orchestrator_replies({ success = false, error = "state synchronization failed: write failed" })
+
+                local result, err = push.handler({ branch = ws.state_branch })
+                restore_mocks()
+
+                test.is_nil(result)
+                test.is_true(tostring(err):find("write failed", 1, true) ~= nil)
+                test.eq(#commands, 1)
+                test.eq(commands[1].operation, state_consts.OPERATIONS.WAIT_SYNCED)
+                test.eq(commands[1].version, registry.current_version():id())
+                changeset_repo.drop_changeset(cs_id, ws.state_branch)
             end)
         end)
 
