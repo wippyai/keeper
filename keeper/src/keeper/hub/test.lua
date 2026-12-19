@@ -8342,6 +8342,19 @@ local function define_tests()
                 end
             end)
 
+            it("accepts a planned version that carries build metadata for the same installed release", function()
+                local svc, gov_state, calls = selection_install({
+                    installed_version = "1.3.0", planned_version = "1.3.0+stage.20261028",
+                })
+
+                local out, err = svc:install({ component = "wippy/foo", version = "1.3.0" }, { actor_id = "admin-1" })
+
+                test.is_nil(err)
+                test.not_nil(out)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.eq(calls[1], "migrate:wippy.foo.migrations:002")
+            end)
+
             it("selects migrations from the snapshot the governance apply produced", function()
                 local svc, gov_state, calls = selection_install({ installed_version = "1.3.0" })
 

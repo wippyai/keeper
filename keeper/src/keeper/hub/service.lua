@@ -880,8 +880,11 @@ local function install_migration_components(plan: any, component: string)
     return components, planned
 end
 
+-- The release a version names: the leading "v" and semver build metadata
+-- ("+build") do not identify a different release.
 local function release_of(version)
-    return (string.gsub(trim(version), "^v", ""))
+    local release = string.gsub(trim(version), "^v", "")
+    return (string.gsub(release, "%+.*$", ""))
 end
 
 function Service:prepare_install(args, reviewed_plan)
