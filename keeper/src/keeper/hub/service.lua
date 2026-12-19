@@ -52,6 +52,7 @@ type HubService = {
     bootloader_registry: unknown,
     list_dependencies: (HubService, unknown) -> (unknown, unknown?),
     list_migrations: (HubService, unknown) -> (unknown, unknown?),
+    plan_install: (HubService, unknown) -> (unknown, unknown?, unknown?),
     install: (HubService, unknown, unknown?) -> (unknown, unknown?),
     uninstall: (HubService, unknown, unknown?) -> (unknown, unknown?),
     migration_rows: (HubService, unknown) -> (unknown, unknown?),
