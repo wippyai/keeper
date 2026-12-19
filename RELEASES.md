@@ -1,5 +1,21 @@
 # Release Notes
 
+## keeper/keeper 0.5.126
+
+Applying a registry change no longer waits for the state rebuild, so installs
+on slow machines no longer log a false "Failed to sync registry changes to
+state - timeout". Readers that diff against main wait for the registry version
+they need.
+
+State search rows are keyed by their chunk and found without scanning the
+search table, which shortens the state rebuild. Existing state databases are
+reindexed by migration.
+
+Hub installs treat semver build metadata ("+build") as the same release when
+checking planned modules against the registry, so fresh installs of a module
+published with build metadata no longer fail with "registry version N does not
+hold the planned modules".
+
 ## keeper/keeper 0.5.125
 
 Browsing modules, searching the Hub, and listing versions preserve fractional
