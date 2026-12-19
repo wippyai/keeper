@@ -1,20 +1,10 @@
 local registry = require("registry")
 local json = require("json")
 local time = require("time")
-local uuid = require("uuid")
 local logger = require("logger")
 local consts = require("consts")
 
 local log = logger:named("state.observer.registry")
-
-local function generate_channel_name()
-    local id, err = uuid.v4()
-    if err then
-        log:error("Failed to generate UUID for channel name", {error = err})
-        return nil, "Failed to generate UUID"
-    end
-    return "state.registry.response." .. id
-end
 
 local function run(args)
     log:debug("Registry watcher received notification")
@@ -48,24 +38,12 @@ local function run(args)
         is_version_operation = is_version_operation
     })
 
-    local response_channel_name, err = generate_channel_name()
-    if not response_channel_name then
-        log:error("Failed to generate response channel", {error = err})
-        return {
-            success = false,
-            message = "Failed to generate response channel: " .. err
-        }
-    end
-
-    local response_channel = process.listen(response_channel_name)
-
     local message = {
         changeset = changeset,
         version = result.version,
         timestamp = time.now():format("RFC3339Nano"),
         request_id = request_id,
         user_id = user_id,
-        respond_to = response_channel_name,
         is_version_operation = is_version_operation
     }
 
@@ -80,42 +58,9 @@ local function run(args)
         }
     end
 
-    local timeout = time.after("30s")
-
-    local select_result = channel.select({
-        response_channel:case_receive(),
-        timeout:case_receive()
-    })
-
-    if select_result.channel == timeout then
-        log:error("Failed to sync registry changes to state - timeout", {
-            request_id = request_id,
-            user_id = user_id
-        })
-        return {
-            success = false,
-            message = "Failed to sync registry changes to state: timeout"
-        }
-    end
-
-    local response = select_result.value
-
-    if not response.success then
-        log:error("Failed to sync registry changes to state", {
-            request_id = request_id,
-            user_id = user_id,
-            error = response.error
-        })
-        return {
-            success = false,
-            message = "Failed to sync registry changes to state: " .. (response.error or "unknown error")
-        }
-    end
-
-    log:info("Registry changes synced to state", {
+    log:info("Registry changes handed to state orchestrator", {
         changeset_count = #changeset,
-        changes_made = response.changes_made,
-        version = response.version,
+        version = result.version,
         request_id = request_id,
         is_version_operation = is_version_operation
     })
