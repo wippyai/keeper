@@ -1168,6 +1168,66 @@ local function define_tests()
             )
         end)
 
+        local function index_chunks(branch, entry_id)
+            local db = must_db()
+            local _, err = db:execute(
+                "INSERT INTO keeper_overlay_chunks_fts (rowid, entry_id, branch, content) " ..
+                "SELECT chunk_id, entry_id, branch, content FROM keeper_overlay_chunks WHERE entry_id = ? AND branch = ?",
+                { entry_id, branch }
+            )
+            db:release()
+            test.is_nil(err)
+        end
+
+        it("purges the search rows of the chunks it deletes and keeps the others", function()
+            local ws, _ = new_test_changeset({ title = "Revert Search" })
+            local branch = ws.state_branch
+            local before = "2026-04-20T10:00:00.000Z"
+            local baseline_at = "2026-04-20T11:00:00.000Z"
+            local after = "2026-04-20T12:00:00.000Z"
+
+            insert_overlay_entry(branch, "ns:search_pre", before)
+            insert_overlay_chunk(branch, "ns:search_pre", before, "kept-chunk")
+            index_chunks(branch, "ns:search_pre")
+            insert_overlay_entry(branch, "ns:search_new", after)
+            insert_overlay_chunk(branch, "ns:search_new", after, "reverted-chunk")
+            index_chunks(branch, "ns:search_new")
+
+            local _, err = repo.revert_to_phase_baseline(ws.changeset_id, branch, baseline_at)
+            test.is_nil(err)
+
+            test.eq(count_rows("SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ? AND entry_id = ?",
+                { branch, "ns:search_new" }), 0)
+            test.eq(count_rows("SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ? AND entry_id = ?",
+                { branch, "ns:search_pre" }), 1)
+        end)
+
+        it("leaves no search rows of the branch when the changeset is dropped", function()
+            local ws, _ = new_test_changeset({ title = "Drop Search" })
+            local branch = ws.state_branch
+            local at = "2026-04-20T10:00:00.000Z"
+
+            insert_overlay_entry(branch, "ns:search_dropped", at)
+            insert_overlay_chunk(branch, "ns:search_dropped", at, "dropped-chunk")
+            index_chunks(branch, "ns:search_dropped")
+            insert_overlay_entry("other-branch", "ns:search_other", at)
+            insert_overlay_chunk("other-branch", "ns:search_other", at, "other-chunk")
+            index_chunks("other-branch", "ns:search_other")
+
+            local _, err = repo.drop_changeset(ws.changeset_id, branch)
+            test.is_nil(err)
+
+            test.eq(count_rows("SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ?", { branch }), 0)
+            test.eq(count_rows("SELECT COUNT(*) AS n FROM keeper_overlay_chunks_fts WHERE branch = ?", { "other-branch" }), 1)
+
+            local db = must_db()
+            db:execute("DELETE FROM keeper_overlay_chunks_fts WHERE rowid IN " ..
+                "(SELECT chunk_id FROM keeper_overlay_chunks WHERE branch = 'other-branch')")
+            db:execute("DELETE FROM keeper_overlay_chunks WHERE branch = 'other-branch'")
+            db:execute("DELETE FROM keeper_overlay_entries WHERE branch = 'other-branch'")
+            db:release()
+        end)
+
         it("marks pending changes as reverted (audit preserved)", function()
             local ws, _ = new_test_changeset({ title = "Revert Audit" })
             local cs_id = ws.changeset_id

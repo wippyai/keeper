@@ -461,7 +461,8 @@ function M.drop_changeset(changeset_id, state_branch)
             args = { consts.CHANGE_STATUSES.REJECTED, now_rfc3339(), changeset_id, consts.CHANGE_STATUSES.PENDING },
             tag = "journal_reject",
         },
-        { sql = "DELETE FROM keeper_overlay_chunks_fts WHERE branch = ?",   args = { state_branch },  tag = "fts" },
+        { sql = "DELETE FROM keeper_overlay_chunks_fts WHERE rowid IN (SELECT chunk_id FROM keeper_overlay_chunks WHERE branch = ?)",
+          args = { state_branch }, tag = "fts" },
         { sql = "DELETE FROM keeper_overlay_chunks WHERE branch = ?",       args = { state_branch },  tag = "chunks" },
         { sql = "DELETE FROM keeper_overlay_attributes WHERE branch = ?",   args = { state_branch },  tag = "attributes" },
         { sql = "DELETE FROM keeper_overlay_edges WHERE branch = ?",        args = { state_branch },  tag = "edges" },
@@ -1001,8 +1002,8 @@ end
 -- with no prior in-phase edits and all new rows have created_at > since_at):
 --   - keeper_overlay_entries on `state_branch` with created_at > since_at are
 --     deleted. FK CASCADE removes their chunks/attributes/edges.
---   - keeper_overlay_chunks_fts: rows for the deleted entries are purged
---     (non-FK virtual table).
+--   - keeper_overlay_chunks_fts: rows of the chunks that go, with the deleted
+--     entries' chunks, are purged (non-FK virtual table).
 --   - keeper_overlay_chunks on `state_branch` with created_at > since_at but
 --     whose parent entry survived are deleted. Recovers in-phase chunks
 --     appended to pre-existing entries.
@@ -1041,27 +1042,19 @@ function M.revert_to_phase_baseline(changeset_id, state_branch, since_at)
         fs_content = 0, fs_deletes = 0, journal = 0,
     }
 
-    -- Collect entry ids slated for deletion so we can clean the non-FK FTS table.
-    local entry_rows, entry_err = tx:query([[
-        SELECT id FROM keeper_overlay_entries
-        WHERE branch = ? AND created_at > ?
-    ]], { state_branch, since_at })
-    if entry_err then
+    -- The search table has no foreign key: its rows go with the chunks they index, found by chunk_id.
+    local _, fts_err = tx:execute([[
+        DELETE FROM keeper_overlay_chunks_fts
+        WHERE rowid IN (
+            SELECT chunk_id FROM keeper_overlay_chunks
+            WHERE branch = ? AND (created_at > ? OR entry_id IN (
+                SELECT id FROM keeper_overlay_entries WHERE branch = ? AND created_at > ?))
+        )
+    ]], { state_branch, since_at, state_branch, since_at })
+    if fts_err then
         tx:rollback()
         db:release()
-        return nil, "revert: collect entries: " .. tostring(entry_err)
-    end
-
-    for _, r in ipairs(entry_rows or {}) do
-        local _, fts_err = tx:execute(
-            "DELETE FROM keeper_overlay_chunks_fts WHERE branch = ? AND entry_id = ?",
-            { state_branch, r.id }
-        )
-        if fts_err then
-            tx:rollback()
-            db:release()
-            return nil, "revert: fts cleanup: " .. tostring(fts_err)
-        end
+        return nil, "revert: fts cleanup: " .. tostring(fts_err)
     end
 
     local steps = {
