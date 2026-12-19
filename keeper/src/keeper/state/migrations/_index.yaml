@@ -16,3 +16,18 @@ entries:
       migration: wippy.migration:migration
       state_schema: keeper.state.persist:schema
     method: migrate
+
+  # keeper.state.migrations:02_key_search_rows_by_chunk
+  - name: 02_key_search_rows_by_chunk
+    kind: function.lua
+    meta:
+      type: migration
+      comment: Search rows keyed by chunk_id
+      description: Rebuilds the full-text rows so each carries the chunk_id of its chunk as its rowid
+      target_db: keeper.state:db
+      timestamp: "2026-12-18T20:00:00Z"
+    source: file://02_key_search_rows_by_chunk.lua
+    imports:
+      migration: wippy.migration:migration
+      state_schema: keeper.state.persist:schema
+    method: migrate

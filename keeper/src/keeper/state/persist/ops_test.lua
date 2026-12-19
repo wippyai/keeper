@@ -3,6 +3,7 @@ local sql = require("sql")
 local uuid = require("uuid")
 local state_ops = require("state_ops")
 local state_reader = require("state_reader")
+local state_schema = require("state_schema")
 local overlay_consts = require("overlay_consts")
 
 local TEST_BRANCH = nil
@@ -280,6 +281,112 @@ local function define_tests()
                 test.not_nil(err)
 
                 tx:rollback()
+                db:release()
+            end)
+        end)
+
+        describe("search rows", function()
+            local function search_rows_of(db, entry_id)
+                local rows, err = db:query([[
+                    SELECT f.rowid AS rowid, c.chunk_id AS chunk_id, f.content AS content
+                    FROM keeper_overlay_chunks_fts f
+                    LEFT JOIN keeper_overlay_chunks c ON c.chunk_id = f.rowid
+                        AND c.entry_id = f.entry_id AND c.branch = f.branch
+                    WHERE f.entry_id = ? AND f.branch = ?
+                    ORDER BY f.rowid
+                ]], {entry_id, TEST_BRANCH})
+                test.is_nil(err)
+                return rows
+            end
+
+            local function chunk_count(db, entry_id)
+                local rows, err = db:query(
+                    "SELECT COUNT(*) AS n FROM keeper_overlay_chunks WHERE entry_id = ? AND branch = ?",
+                    {entry_id, TEST_BRANCH})
+                test.is_nil(err)
+                return rows[1].n
+            end
+
+            local function set_entry(entry_id, definition, content)
+                local db = must_db()
+                local tx = must_tx(db)
+                local _, err = state_ops.execute(tx, {make_set_entry_cmd(entry_id, "function.lua", definition, content, TEST_BRANCH)})
+                test.is_nil(err)
+                tx:commit()
+                return db
+            end
+
+            it("keys the search row of each chunk by the chunk's chunk_id", function()
+                local entry_id = make_entry_id("search_keyed_" .. uuid.v4():sub(1, 8))
+                local db = set_entry(entry_id, "definition text", "content text")
+                local rows = search_rows_of(db, entry_id)
+                test.eq(#rows, 2)
+                test.eq(chunk_count(db, entry_id), 2)
+                for _, row in ipairs(rows) do
+                    test.eq(row.rowid, row.chunk_id)
+                end
+                db:release()
+            end)
+
+            it("leaves one search row per chunk when an entry is set again", function()
+                local entry_id = make_entry_id("search_reset_" .. uuid.v4():sub(1, 8))
+                set_entry(entry_id, "first definition", "first content"):release()
+                local db = set_entry(entry_id, "second definition", "second content")
+                local rows = search_rows_of(db, entry_id)
+                test.eq(#rows, 2)
+                for _, row in ipairs(rows) do
+                    test.not_nil(row.chunk_id)
+                    test.is_true(row.content:find("second", 1, true) ~= nil)
+                end
+                db:release()
+            end)
+
+            it("finds the search rows of an entry without scanning the search table", function()
+                local db = must_db()
+                local plan, err = db:query("EXPLAIN QUERY PLAN " .. state_ops.SQL.DELETE_ENTRY_SEARCH_ROWS,
+                    {"entry", TEST_BRANCH})
+                test.is_nil(err)
+                for _, row in ipairs(plan) do
+                    test.is_false(row.detail:find("keeper_overlay_chunks_fts", 1, true) ~= nil
+                        and row.detail:find("INDEX 0:$") ~= nil, row.detail)
+                end
+                db:release()
+            end)
+
+            it("rebuilds search rows written without a chunk key", function()
+                local entry_id = make_entry_id("search_legacy_" .. uuid.v4():sub(1, 8))
+                local db = set_entry(entry_id, "legacy definition", "legacy content")
+                test.is_nil(select(2, db:execute("DELETE FROM keeper_overlay_chunks_fts WHERE entry_id = ? AND branch = ?",
+                    {entry_id, TEST_BRANCH})))
+                test.is_nil(select(2, db:execute(
+                    "INSERT INTO keeper_overlay_chunks_fts (rowid, entry_id, branch, content) VALUES (?, ?, ?, ?)",
+                    {987654321, entry_id, TEST_BRANCH, "legacy definition"})))
+
+                local ok, err = state_schema.reindex_search(db)
+                test.is_nil(err)
+                test.is_true(ok)
+
+                local rows = search_rows_of(db, entry_id)
+                test.eq(#rows, 2)
+                for _, row in ipairs(rows) do
+                    test.eq(row.rowid, row.chunk_id)
+                end
+                local counts = db:query([[
+                    SELECT (SELECT COUNT(*) FROM keeper_overlay_chunks_fts) AS fts,
+                           (SELECT COUNT(*) FROM keeper_overlay_chunks) AS chunks
+                ]])
+                test.eq(counts[1].fts, counts[1].chunks)
+                db:release()
+            end)
+
+            it("indexes only the chunks of the entry it is asked for", function()
+                local first = make_entry_id("search_scope_a_" .. uuid.v4():sub(1, 8))
+                local second = make_entry_id("search_scope_b_" .. uuid.v4():sub(1, 8))
+                set_entry(first, "alpha definition", nil):release()
+                local db = set_entry(second, "beta definition", nil)
+                set_entry(first, "alpha again", nil):release()
+                test.eq(#search_rows_of(db, second), 1)
+                test.eq(#search_rows_of(db, first), 1)
                 db:release()
             end)
         end)
