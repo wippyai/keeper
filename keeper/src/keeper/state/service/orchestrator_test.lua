@@ -247,6 +247,94 @@ local function define_tests()
     describe("State orchestrator completion replies", function()
         test.after_each(restore)
 
+        local function wait_for(version, reader, respond_to)
+            return message(consts.TOPICS.COMMANDS, {
+                operation = consts.OPERATIONS.WAIT_SYNCED, version = version, respond_to = respond_to,
+            }, reader)
+        end
+
+        local function replies_to(sent, reader)
+            local replies = {}
+            for _, item in ipairs(sent) do
+                if item.to == reader then replies[#replies + 1] = item end
+            end
+            return replies
+        end
+
+        it("answers a wait for a version the state already reflects at once", function()
+            local version = registry.current_version():id()
+            local _, _, sent = run_steps({
+                function() return { worker = 1, result = { success = true, version = version } } end,
+                function() return wait_for(version, "reader", "wait.1") end,
+            })
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.eq(replies[1].topic, "wait.1")
+            test.is_true(replies[1].body.success)
+        end)
+
+        it("answers a wait for a newer version when the rebuild that reaches it ends", function()
+            local version = registry.current_version():id()
+            local _, spawned, sent = run_steps({
+                function() return wait_for(version, "reader", "wait.1") end,
+                function() return { worker = 1, result = { success = true, version = version - 1 } } end,
+                function(_, delivered)
+                    test.eq(#replies_to(delivered, "reader"), 0)
+                    return { worker = 2, result = { success = true, version = version } }
+                end,
+            })
+            test.eq(#spawned, 2)
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.is_true(replies[1].body.success)
+            test.eq(replies[1].body.version, version)
+        end)
+
+        it("rebuilds the state up to a registry version nobody notified it about", function()
+            local version = registry.current_version():id()
+            local _, spawned, sent = run_steps({
+                function() return { worker = 1, result = { success = true, version = version - 1 } } end,
+                function() return wait_for(version, "reader", "wait.1") end,
+                function() return { worker = 2, result = { success = true, version = version } } end,
+            })
+            test.eq(#spawned, 2)
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.is_true(replies[1].body.success)
+        end)
+
+        it("fails a wait with the reason when the rebuild fails", function()
+            local version = registry.current_version():id()
+            local _, _, sent = run_steps({
+                function() return wait_for(version, "reader", "wait.1") end,
+                function() return { worker = 1, result = { success = false, error = "write failed" } } end,
+            })
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.is_false(replies[1].body.success)
+            test.is_true(replies[1].body.error:find("write failed", 1, true) ~= nil)
+        end)
+
+        it("refuses a wait for a registry version that does not exist", function()
+            local version = registry.current_version():id()
+            local _, spawned, sent = run_steps({
+                function() return wait_for(version + 1000, "reader", "wait.1") end,
+            })
+            test.eq(#spawned, 1)
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.is_false(replies[1].body.success)
+        end)
+
+        it("refuses a wait without a version", function()
+            local _, _, sent = run_steps({
+                function() return wait_for(nil, "reader", "wait.1") end,
+            })
+            local replies = replies_to(sent, "reader")
+            test.eq(#replies, 1)
+            test.is_false(replies[1].body.success)
+        end)
+
         it("does not advertise the startup version before reconciliation succeeds", function()
             local version = registry.current_version():id()
             local _, _, sent = run_steps({

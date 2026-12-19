@@ -198,6 +198,9 @@ local function do_handler(params: PushParams)
         return nil, "Cannot push main branch (specify a feature branch)"
     end
 
+    local _, sync_err = state_client.wait_current()
+    if sync_err then return nil, sync_err end
+
     local base_branch = params.base or "main"
     local base_branches   = base_branch == "main" and {"main"} or {base_branch, "main"}
     local target_branches = { target_branch, "main" }

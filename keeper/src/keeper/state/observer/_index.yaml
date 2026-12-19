@@ -21,8 +21,19 @@ entries:
       - json
       - time
       - logger
-      - uuid
     imports:
       consts: keeper.state:consts
     method: run
     
+  # keeper.state.observer:registry_watcher_test
+  - name: registry_watcher_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: state.observer
+    source: file://registry_watcher_test.lua
+    imports:
+      registry_watcher: keeper.state.observer:registry_watcher
+      consts: keeper.state:consts
+      test: wippy.test:test
+    method: define_tests
