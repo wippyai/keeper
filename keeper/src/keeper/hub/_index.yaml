@@ -149,6 +149,7 @@ entries:
     source: file://bench.lua
     modules:
       - time
+      - registry
     imports:
       hub_service: keeper.hub:service
       test: wippy.test:test
