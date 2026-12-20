@@ -8997,6 +8997,18 @@ local function define_tests()
                 test.eq(details.issues["1"].reference, "acme.provider:retired")
             end)
 
+            it("names the module, the entry and the import that does not resolve", function()
+                local result, issue = preview({}, {{op = "create", entry = {
+                    id = "acme.consumer:tool", kind = "function.lua",
+                    registry = {owner = "acme/consumer"},
+                    data = {imports = {results = "acme.provider:retired"}},
+                }}})
+                test.is_nil(result)
+                test.contains(tostring(issue), "acme/consumer")
+                test.contains(tostring(issue), "acme.consumer:tool")
+                test.contains(tostring(issue), "acme.provider:retired")
+            end)
+
             it("checks unchanged consumers when a provider removes their library", function()
                 local result, issue = preview({
                     {id = "acme.provider:retired", kind = "library.lua", data = {}},

@@ -2630,7 +2630,13 @@ function Planner:preview_dependencies(dependencies, validate_uses)
             if a.entry_id == b.entry_id then return a.field < b.field end
             return a.entry_id < b.entry_id
         end)
-        return nil, err("CONFLICT", "Planned Lua imports do not resolve; update their consumers in the same batch", {
+        local named = {}
+        for _, issue in ipairs(issues) do
+            local owner = issue.module and (tostring(issue.module) .. " ") or ""
+            named[#named + 1] = owner .. issue.entry_id .. " imports " .. issue.reference
+        end
+        return nil, err("CONFLICT", "Planned Lua imports do not resolve (" .. table.concat(named, "; ")
+            .. "); update their consumers in the same batch", {
             issue_count = #issues, issues = M.position_keyed(issues),
         })
     end
