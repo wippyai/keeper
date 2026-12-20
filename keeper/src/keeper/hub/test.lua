@@ -10,6 +10,9 @@ local security_scan = require("security_scan")
 local hub_dependencies_tool = require("hub_dependencies_tool")
 local hub_migrations_tool = require("hub_migrations_tool")
 local api_http = require("api_http")
+local hub_browse_api = require("hub_browse_api")
+local hub_readme_api = require("hub_readme_api")
+local hub_versions_api = require("hub_versions_api")
 local http_client = require("http_client")
 local api_test = require("api_test")
 local json = require("json")
@@ -950,6 +953,79 @@ local function define_tests()
                 check({}, 1, 30)
                 check({ page = "abc", page_size = "" }, 1, 30)
                 check({ page = "2147483648", page_size = "-2147483649" }, 1, 30)
+            end)
+        end)
+
+        describe("Hub catalogue answers", function()
+            local function request(query)
+                return { query = function(_, key) return query[key] end }
+            end
+
+            local function response()
+                local res = { status_code = nil, body = nil }
+                function res:set_status(status) self.status_code = status end
+                function res:set_content_type(_) end
+                function res:write_json(body) self.body = body end
+                return res
+            end
+
+            -- The Hub SDK reports a refused connection as an Unavailable error with the transport code in its details.
+            local function unreachable()
+                return errors.new({
+                    kind = errors.UNAVAILABLE,
+                    message = "hub request failed: unavailable: dial tcp 127.0.0.1:1: connect: connection refused",
+                    details = { code = "unavailable" },
+                })
+            end
+
+            local function failing_sdk(failure)
+                local function fail() return nil, failure end
+                return {
+                    modules = { list = fail, search = fail, readme = fail },
+                    versions = { list = fail },
+                }
+            end
+
+            it("answers an unreachable Hub as unavailable on browse, search, readme and versions", function()
+                local sdk = failing_sdk(unreachable())
+                local cases = {
+                    { hub_browse_api, {} },
+                    { hub_browse_api, { q = "kickside" } },
+                    { hub_readme_api, { module = "kickside/work" } },
+                    { hub_versions_api, { module = "kickside/work" } },
+                }
+                for _, case in ipairs(cases) do
+                    local res = response()
+                    case[1].respond(request(case[2]), res, sdk)
+                    test.eq(res.status_code, 503)
+                    test.is_false(res.body.success)
+                    test.contains(res.body.error, "connection refused")
+                end
+            end)
+
+            it("answers a Hub fault as an internal error", function()
+                local res = response()
+                hub_browse_api.respond(request({}), res, failing_sdk(errors.new({
+                    kind = errors.INTERNAL, message = "hub request failed: internal",
+                })))
+                test.eq(res.status_code, 500)
+                test.is_false(res.body.success)
+            end)
+
+            it("answers the catalogue page the Hub returns", function()
+                local res = response()
+                hub_browse_api.respond(request({ page = "2", page_size = "10" }), res, {
+                    modules = { list = function(opts)
+                        test.eq(opts.page, 2)
+                        test.eq(opts.page_size, 10)
+                        return { items = { { name = "work" } }, total = 11 }, nil
+                    end },
+                })
+                test.eq(res.status_code, 200)
+                test.is_true(res.body.success)
+                test.eq(res.body.items[1].name, "work")
+                test.eq(res.body.total, 11)
+                test.eq(res.body.page, 2)
             end)
         end)
 
@@ -2215,6 +2291,24 @@ local function define_tests()
             end)
 
             it("blocks uninstall when applied migrations would be orphaned", function()
+                local gov_state = ({}) :: any
+                local svc = hub.new({
+                    registry = fake_registry(fixture_entries()),
+                    sql = fake_sql({ ["wippy.foo.migrations:001"] = true }),
+                    planner = planner,
+                    governance = fake_governance(gov_state),
+                }) :: any
+                local out, err = svc:uninstall({
+                    component = "wippy/foo",
+                })
+                test.is_nil(out)
+                test.not_nil(err)
+                test.eq(err_code(err), "MIGRATIONS_APPLIED")
+                test.eq(err_details(err).applied_migrations_count, 1)
+                test.eq(gov_state.publish_calls or 0, 0)
+            end)
+
+            it("previews a blocking migration policy as a blocked plan with its choices", function()
                 local svc = hub.new({
                     registry = fake_registry(fixture_entries()),
                     sql = fake_sql({ ["wippy.foo.migrations:001"] = true }),
@@ -2222,12 +2316,21 @@ local function define_tests()
                 }) :: any
                 local out, err = svc:uninstall({
                     component = "wippy/foo",
+                    migration_policy = "block",
                     dry_run = true,
                 })
-                test.is_nil(out)
-                test.not_nil(err)
-                test.eq(err_code(err), "MIGRATIONS_APPLIED")
-                test.eq(err_details(err).applied_migrations_count, 1)
+                test.is_nil(err)
+                test.is_true(out.dry_run)
+                test.is_false(out.applicable)
+                test.eq(out.blocked.code, "MIGRATIONS_APPLIED")
+                test.eq(out.blocked.choices[1], "leave")
+                test.eq(out.blocked.choices[2], "down")
+                test.eq(out.plan.applied_migrations_count, 1)
+                test.not_nil(out.preview)
+                test.is_nil(out.operation_id)
+
+                local response = api_http.encoded_response(out, err)
+                test.eq(response.status, 200)
             end)
 
             it("rejects a required root before considering its migration policy", function()
@@ -2267,6 +2370,8 @@ local function define_tests()
                 })
                 test.is_nil(err)
                 test.is_true(out.dry_run)
+                test.is_true(out.applicable)
+                test.is_nil(out.blocked)
                 test.eq(out.warning, "applied migrations will remain in the database after uninstall")
                 local dep_patch
                 for _, patch in ipairs(out.patches or {}) do
