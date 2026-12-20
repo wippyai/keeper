@@ -196,7 +196,7 @@ local function resolution_failure(rows)
     end
     local failure = err(code, "dependency resolution failed: " .. table.concat(summaries, "; "),
         { errors = M.position_keyed(rows) })
-    return failure, missing
+    return failure, missing and code ~= "UNAVAILABLE"
 end
 
 local function err_details(e)
