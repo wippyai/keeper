@@ -596,22 +596,59 @@ function Service:installed_module_inventory(deps)
     return modules, by_name, nil
 end
 
-function Service:list_dependencies(args)
-    args = args or {}
-    local deps, deps_err = self:dependency_entries()
-    if not deps then return nil, deps_err end
+-- The registry answers every read of one version with the same state, so what
+-- is derived from it is computed once per version and served until the
+-- version changes. The key is the version the registry reports before the
+-- computation starts; a computation sees that version or a newer one, and a
+-- newer registry never reports the older version again. A registry that
+-- reports no version is read on every call.
+local derived_by_registry = setmetatable({}, { __mode = "k" })
 
-    local component_filter
-    if args.component and trim(args.component) ~= "" then
-        local parsed, comp_err = M.parse_component(args.component)
-        if not parsed then return nil, comp_err end
-        component_filter = parsed.component
+function Service:at_registry_version(key, compute)
+    local reader = self.registry.current_version
+    if type(reader) ~= "function" then return compute() end
+    local version, version_err = reader()
+    if version_err or not version then
+        return nil, err("INTERNAL", "registry.current_version failed: " .. tostring(version_err or "nil version"))
     end
+    local id = tostring(version:id())
+    local slot = derived_by_registry[self.registry]
+    if not slot or slot.version ~= id then
+        slot = { version = id, values = {} }
+        derived_by_registry[self.registry] = slot
+    end
+    local value = slot.values[key]
+    if value ~= nil then return value, nil end
+    local computed, compute_err = compute()
+    if computed == nil then return nil, compute_err end
+    slot.values[key] = computed
+    return computed, nil
+end
 
+local function copy_row(row)
     local out = {}
-    for _, dep in ipairs(deps) do
-        local summary = M.dependency_summary(dep)
-        if not component_filter or summary.component == component_filter then
+    for k, v in pairs(row) do out[k] = v end
+    return out
+end
+
+local function copy_list(list)
+    local out = {}
+    for i, v in ipairs(list) do out[i] = v end
+    return out
+end
+
+-- Every dependency root with the entries and migrations its module owns, and
+-- the installed-module inventory, as the registry holds them at one version.
+-- Migration status is not registry state; list_dependencies reads it per call.
+-- The entry summaries are shared between calls and are read-only.
+function Service:installed_view()
+    return self:at_registry_version("installed_view", function()
+        local deps, deps_err = self:dependency_entries()
+        if not deps then return nil, deps_err end
+
+        local roots = {}
+        for _, dep in ipairs(deps) do
+            local summary = M.dependency_summary(dep)
             local selection, selection_err = self:ownership_index():selection_of(summary.component)
             if selection_err then return nil, err("INTERNAL", tostring(selection_err)) end
             summary.source = selection and selection.source
@@ -626,15 +663,12 @@ function Service:list_dependencies(args)
                 for _, entry in ipairs(module_entries) do
                     table.insert(entries, entry_summary(entry, summary.component, owner_version))
                     if entry.meta and entry.meta.type == "migration" then
-                        local status, status_err = self:migration_status(entry)
                         table.insert(migrations, {
                             id = entry.id,
                             target_db = entry.meta.target_db,
                             module = summary.component,
                             module_version = owner_version ~= "" and owner_version or nil,
                             timestamp = entry.meta.timestamp,
-                            status = status,
-                            status_error = status_err,
                         })
                     end
                 end
@@ -642,28 +676,66 @@ function Service:list_dependencies(args)
             summary.installed_entries_count = #entries
             summary.installed = #entries > 0
             summary.is_root = true
-            if args.include_entries ~= false then summary.entries = entries end
-            if args.include_migrations ~= false then summary.migrations = migrations end
+            table.insert(roots, { summary = summary, entries = entries, migrations = migrations })
+        end
+
+        -- Full roots-plus-transitive inventory so the UI can render dependency trees.
+        local modules, by_name, inventory_err = self:installed_module_inventory(deps)
+        if not modules or not by_name then return nil, inventory_err end
+        for _, root in ipairs(roots) do
+            local m = by_name[root.summary.component]
+            root.used_by = m and m.used_by or {}
+            root.used_by_count = m and m.used_by_count or 0
+        end
+        return { roots = roots, modules = modules }, nil
+    end)
+end
+
+function Service:list_dependencies(args)
+    args = args or {}
+
+    local component_filter
+    if args.component and trim(args.component) ~= "" then
+        local parsed, comp_err = M.parse_component(args.component)
+        if not parsed then return nil, comp_err end
+        component_filter = parsed.component
+    end
+
+    local view, view_err = self:installed_view()
+    if not view then return nil, view_err end
+
+    local include_modules = args.include_modules ~= false
+    local out = {}
+    for _, root in ipairs(view.roots) do
+        if not component_filter or root.summary.component == component_filter then
+            local summary = copy_row(root.summary)
+            if args.include_entries ~= false then summary.entries = root.entries end
+            if args.include_migrations ~= false then
+                local migrations = {}
+                for _, migration in ipairs(root.migrations) do
+                    local row = copy_row(migration)
+                    row.status, row.status_error = self:migration_status({
+                        id = migration.id,
+                        meta = { target_db = migration.target_db },
+                    })
+                    table.insert(migrations, row)
+                end
+                summary.migrations = migrations
+            end
+            if include_modules then
+                summary.used_by = copy_list(root.used_by)
+                summary.used_by_count = root.used_by_count
+            end
             table.insert(out, summary)
         end
     end
 
-    -- Full roots-plus-transitive inventory so the UI can render dependency trees.
-    -- Skipped only when the caller opted out with modules=false.
     local modules = {}
-    if args.include_modules ~= false then
-        local inventory, by_name, inventory_err = self:installed_module_inventory(deps)
-        if not inventory or not by_name then return nil, inventory_err end
-        modules = inventory
-        for _, summary in ipairs(out) do
-            local m = by_name[summary.component]
-            if m then
-                summary.used_by = m.used_by
-                summary.used_by_count = m.used_by_count
-            else
-                summary.used_by = {}
-                summary.used_by_count = 0
-            end
+    if include_modules then
+        for _, m in ipairs(view.modules) do
+            local row = copy_row(m)
+            row.used_by = copy_list(m.used_by)
+            table.insert(modules, row)
         end
     end
 
