@@ -1,5 +1,14 @@
 # Release Notes
 
+## keeper/keeper 0.5.132
+
+The Modules uninstall preview answers a refused removal (applied migrations
+under the default policy, or a root another module needs) as a plan with
+`applicable: false` and a `blocked` state carrying the code, the message and the
+choices; the uninstall itself still answers 409. The Hub catalogue, readme and
+versions calls answer with the Hub error kind, so an unreachable Hub is a 503
+and not a server error.
+
 ## keeper/keeper 0.5.131
 
 Applying a registry change no longer waits for the state rebuild, so installs
