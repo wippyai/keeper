@@ -1863,16 +1863,20 @@ function Service:plan_uninstall(args)
     -- still requires the module asks governance to apply an invalid intermediate
     -- graph: the remaining root's package edge is not a replacement deployment
     -- root. Refuse at the planning boundary, before migration inspection,
-    -- registry publication, or lock/state mutation.
+    -- registry publication, or lock/state mutation. The refusal is the plan:
+    -- a preview reports it and the uninstall refuses with it.
     if #required_by > 0 then
-        return nil, err("DEPENDENCY_REQUIRED",
-            "cannot uninstall " .. tostring(summary.component)
-                .. "; still required by " .. table.concat(required_by, ", "),
-            {
-                dependency = summary,
-                required_by = planner.position_keyed(required_by),
-                required_by_text = table.concat(required_by, ", "),
-            })
+        return {
+            dependency = summary,
+            target_module = summary.component,
+            required_by = required_by,
+            refusal = {
+                code = "DEPENDENCY_REQUIRED",
+                message = "cannot uninstall " .. tostring(summary.component)
+                    .. "; still required by " .. table.concat(required_by, ", "),
+                required_by = required_by,
+            },
+        }, nil
     end
 
     local module_entries, module_err = self:module_entries(summary.component)
@@ -2073,7 +2077,27 @@ function Service:uninstall(args, opts)
         return nil, err("BAD_REQUEST", "migration_policy must be block, leave, or down")
     end
 
-    -- A preview reports a blocking policy as its answer; the uninstall itself refuses it.
+    -- Every refusal of the uninstall is the answer of its preview: the preview
+    -- reports it as a blocked plan, the uninstall itself refuses with it.
+    if plan.refusal then
+        local refusal = plan.refusal
+        if args.dry_run ~= true then
+            return nil, err(refusal.code, refusal.message, {
+                dependency = plan.dependency,
+                required_by = planner.position_keyed(refusal.required_by),
+                required_by_text = table.concat(refusal.required_by, ", "),
+            })
+        end
+        return {
+            dependency = plan.dependency,
+            plan = plan,
+            migration_policy = policy,
+            dry_run = true,
+            applicable = false,
+            blocked = refusal,
+        }, nil
+    end
+
     local blocked = nil
     if plan.applied_migrations_count > 0 and policy == "block" then
         blocked = {
