@@ -98,6 +98,9 @@ local function fake_registry(entries, state_shape, registry_state)
         get = function(id)
             return lookup(id), nil
         end,
+        current_version = function()
+            return { id = function() return registry_state.version end }, nil
+        end,
         -- One consistent capture, exactly as registry.snapshot() serves it.
         snapshot = function()
             local captured_version = registry_state.version
@@ -1831,6 +1834,102 @@ local function define_tests()
                 local incomplete_modules, incomplete_err = incomplete:module_versions()
                 test.is_nil(incomplete_modules)
                 test.contains(tostring(incomplete_err), "has no registry ownership for app:unowned")
+            end)
+
+            it("computes the inventory once per registry version", function()
+                local entries = concat_entries(
+                    { root_dep("app.deps:alpha", "wippy/alpha") },
+                    installed_module("wippy/alpha", { "wippy/shared" }, "1.0.0"),
+                    installed_module("wippy/shared", {}, "3.0.0")
+                )
+                local registry_state = { version = 7 }
+                local reg = fake_registry(entries, nil, registry_state)
+                local state_reads = 0
+                local snapshot = reg.snapshot
+                reg.snapshot = function()
+                    local snap, snap_err = snapshot()
+                    if snap then
+                        local state = snap.state
+                        snap.state = function(...)
+                            state_reads = state_reads + 1
+                            return state(...)
+                        end
+                    end
+                    return snap, snap_err
+                end
+                -- Each read builds its own service, as the module functions do.
+                local function list()
+                    local svc = hub.new({ registry = reg, sql = fake_sql({}), planner = planner }) :: any
+                    return svc:list_dependencies({})
+                end
+
+                local reads_per_computation
+                for call = 1, 5 do
+                    local out, list_err = list()
+                    test.is_nil(list_err)
+                    test.eq(out.count, 1)
+                    test.eq(out.module_count, 2)
+                    test.eq(out.modules[2].used_by_count, 1)
+                    if call == 1 then
+                        reads_per_computation = state_reads
+                        test.is_true(reads_per_computation > 0)
+                    end
+                    -- A caller changing its answer does not change the next one.
+                    out.modules[1].name = "changed"
+                    out.dependencies[1].component = "changed"
+                end
+                test.eq(state_reads, reads_per_computation)
+
+                local again, again_err = list()
+                test.is_nil(again_err)
+                test.eq(again.modules[1].name, "wippy/alpha")
+                test.eq(again.dependencies[1].component, "wippy/alpha")
+
+                for _, entry in ipairs(concat_entries(
+                    { root_dep("app.deps:beta", "wippy/beta") },
+                    installed_module("wippy/beta", {}, "2.0.0")
+                )) do
+                    table.insert(entries, entry)
+                end
+                registry_state.version = 8
+
+                for _ = 1, 3 do
+                    local out, list_err = list()
+                    test.is_nil(list_err)
+                    test.eq(out.count, 2)
+                    test.eq(out.module_count, 3)
+                end
+                test.eq(state_reads, 2 * reads_per_computation)
+            end)
+
+            it("reads migration status on every call at one registry version", function()
+                local reg = fake_registry(fixture_entries())
+                local state_reads = 0
+                local snapshot = reg.snapshot
+                reg.snapshot = function()
+                    local snap, snap_err = snapshot()
+                    if snap then
+                        local state = snap.state
+                        snap.state = function(...)
+                            state_reads = state_reads + 1
+                            return state(...)
+                        end
+                    end
+                    return snap, snap_err
+                end
+                local function status(applied)
+                    local svc = hub.new({
+                        registry = reg, sql = fake_sql(applied), planner = no_requirements_planner(),
+                    }) :: any
+                    local out, err = svc:list_dependencies({})
+                    test.is_nil(err)
+                    return out.dependencies[1].migrations[1].status
+                end
+
+                test.eq(status({}), "pending")
+                test.eq(status({ ["wippy.foo.migrations:001"] = true }), "applied")
+                test.eq(status({}), "pending")
+                test.eq(state_reads, 1)
             end)
 
             it("lists dependency entries with module entry and migration status", function()
