@@ -5849,6 +5849,64 @@ local function define_tests()
                 test.eq(err_code(impossible_err), "CONFLICT")
             end)
 
+            -- A workspace replacement of a module that is not installed yet: the
+            -- runtime's native plan resolves it from the replacement tree.
+            local function uninstalled_replacement_planner(hub_versions)
+                local hub_not_found = hub_versions == nil
+                local catalog = fake_catalog({
+                    ["acme/local"] = hub_versions,
+                    ["acme/child"] = { { version = "2.0.0" } },
+                    ["acme/remote-only"] = { { version = "1.0.0" } },
+                })
+                if hub_not_found then
+                    catalog.versions.list = function(component)
+                        if component == "acme/local" then return nil, "not_found: module not found" end
+                        return { items = { { version = "2.0.0" } }, total = 1, page = 1, page_size = 1 }, nil
+                    end
+                end
+                return planner.new({
+                    catalog = catalog,
+                    registry = fake_registry({}, nil, { version = 19, plan = function()
+                        return { digest = "native-replacement", resolution = { modules = {
+                            { name = "acme/local", version = "3.0.0", source = "replacement-tree-v1" },
+                            { name = "acme/child", version = "2.0.0", source = "hub" },
+                        } }, changes = {
+                            { op = "create", entry = { id = "acme.local:edge", kind = "ns.dependency",
+                                registry = { owner = "acme/local", root = false }, meta = {},
+                                data = { component = "acme/child", version = "*" } } },
+                            { op = "create", entry = { id = "acme.local:database", kind = "ns.requirement",
+                                registry = { owner = "acme/local", root = false }, meta = {},
+                                data = { default = "app:db", targets = {} } } },
+                        } }, nil
+                    end }),
+                }) :: any
+            end
+
+            it("plans an uninstalled module from its declared workspace replacement when the Hub has no release", function()
+                local pl = uninstalled_replacement_planner(nil)
+                local plan, plan_err = pl:plan_install({ component = "acme/local", version = "*" })
+                test.is_nil(plan_err, tostring(plan_err))
+                local nodes = {}
+                for _, node in ipairs(plan.graph) do nodes[node.module] = node end
+                test.eq(nodes["acme/local"].version, "3.0.0")
+                test.eq(nodes["acme/local"].source, "replacement-tree-v1")
+                test.eq(nodes["acme/local"].requirements[1].name, "database")
+                test.not_nil(nodes["acme/child"])
+            end)
+
+            it("prefers the declared workspace replacement of an uninstalled module over its Hub releases", function()
+                local pl = uninstalled_replacement_planner({ { version = "9.0.0", dependencies = {
+                    { org = "acme", name = "remote-only", version = "1.0.0" },
+                } } })
+                local plan, plan_err = pl:plan_install({ component = "acme/local", version = "*" })
+                test.is_nil(plan_err, tostring(plan_err))
+                local nodes = {}
+                for _, node in ipairs(plan.graph) do nodes[node.module] = node end
+                test.eq(nodes["acme/local"].version, "3.0.0")
+                test.not_nil(nodes["acme/child"])
+                test.is_nil(nodes["acme/remote-only"])
+            end)
+
             it("surfaces resolution error details naming the unresolvable component", function()
                 local svc = planner.new({
                     catalog = fake_catalog({}),
