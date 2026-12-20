@@ -2,33 +2,23 @@ local http = require("http")
 local hub = require("hub")
 local api_http = require("api_http")
 
-local function handler()
-    local res = http.response()
-    local req = http.request()
-    if not res or not req then return nil, "Failed to get HTTP context" end
-
-    if not api_http.require_actor(res) then return end
-
+-- Answers a version list request from the Hub SDK `sdk`; a failed Hub call answers with its error kind.
+local function respond(req, res, sdk)
     local module_ref = req:query("module")
     if not module_ref or module_ref == "" then
-        res:set_status(http.STATUS.BAD_REQUEST)
-        res:write_json({ success = false, error = "module query parameter is required" })
+        api_http.write_error(res, "BAD_REQUEST", "module query parameter is required")
         return
     end
 
     local page, page_size = api_http.pagination(req)
 
-    local result, call_err = hub.versions.list(module_ref, { page = page, page_size = page_size })
+    local result, call_err = sdk.versions.list(module_ref, { page = page, page_size = page_size })
     if not result then
-        res:set_status(http.STATUS.INTERNAL_ERROR)
-        res:write_json({ success = false, error = tostring(call_err) })
+        api_http.write_service_error(res, call_err)
         return
     end
 
-    res:set_content_type(http.CONTENT.JSON)
-    res:set_status(http.STATUS.OK)
-    res:write_json({
-        success = true,
+    api_http.write_ok(res, {
         items = result.items or {},
         total = result.total or 0,
         page = result.page or page,
@@ -36,4 +26,13 @@ local function handler()
     })
 end
 
-return { handler = handler }
+local function handler()
+    local res = http.response()
+    local req = http.request()
+    if not res or not req then return nil, "Failed to get HTTP context" end
+
+    if not api_http.require_actor(res) then return end
+    respond(req, res, hub)
+end
+
+return { handler = handler, respond = respond }

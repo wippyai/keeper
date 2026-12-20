@@ -2,19 +2,14 @@ local http = require("http")
 local hub = require("hub")
 local api_http = require("api_http")
 
-local function handler()
-    local res = http.response()
-    local req = http.request()
-    if not res or not req then return nil, "Failed to get HTTP context" end
-
-    if not api_http.require_actor(res) then return end
-
+-- Answers a catalogue request from the Hub SDK `sdk`; a failed Hub call answers with its error kind.
+local function respond(req, res, sdk)
     local query = req:query("q") or req:query("query")
     local page, page_size = api_http.pagination(req)
 
     local result, call_err
     if query and query ~= "" then
-        result, call_err = hub.modules.search(query, { page = page, page_size = page_size })
+        result, call_err = sdk.modules.search(query, { page = page, page_size = page_size })
     else
         local opts = { page = page, page_size = page_size }
         local visibility = req:query("visibility")
@@ -23,19 +18,15 @@ local function handler()
         if module_type and module_type ~= "" then opts.type = module_type end
         local sort_order = req:query("sort")
         if sort_order and sort_order ~= "" then opts.sort_order = sort_order end
-        result, call_err = hub.modules.list(opts)
+        result, call_err = sdk.modules.list(opts)
     end
 
     if not result then
-        res:set_status(http.STATUS.INTERNAL_ERROR)
-        res:write_json({ success = false, error = tostring(call_err) })
+        api_http.write_service_error(res, call_err)
         return
     end
 
-    res:set_content_type(http.CONTENT.JSON)
-    res:set_status(http.STATUS.OK)
-    res:write_json({
-        success = true,
+    api_http.write_ok(res, {
         items = result.items or {},
         total = result.total or 0,
         page = result.page or page,
@@ -44,4 +35,13 @@ local function handler()
     })
 end
 
-return { handler = handler }
+local function handler()
+    local res = http.response()
+    local req = http.request()
+    if not res or not req then return nil, "Failed to get HTTP context" end
+
+    if not api_http.require_actor(res) then return end
+    respond(req, res, hub)
+end
+
+return { handler = handler, respond = respond }

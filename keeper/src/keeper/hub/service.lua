@@ -2073,10 +2073,17 @@ function Service:uninstall(args, opts)
         return nil, err("BAD_REQUEST", "migration_policy must be block, leave, or down")
     end
 
+    -- A preview reports a blocking policy as its answer; the uninstall itself refuses it.
+    local blocked = nil
     if plan.applied_migrations_count > 0 and policy == "block" then
-        return nil, err("MIGRATIONS_APPLIED",
-            "dependency has applied migrations; choose migration_policy=down or migration_policy=leave",
-            plan)
+        blocked = {
+            code = "MIGRATIONS_APPLIED",
+            message = "dependency has applied migrations; choose migration_policy=down or migration_policy=leave",
+            choices = { "leave", "down" },
+        }
+        if args.dry_run ~= true then
+            return nil, err(blocked.code, blocked.message, plan)
+        end
     end
 
     local payload = {
@@ -2097,6 +2104,8 @@ function Service:uninstall(args, opts)
 
     if args.dry_run == true then
         payload.dry_run = true
+        payload.applicable = blocked == nil
+        payload.blocked = blocked
         if plan.applied_migrations_count > 0 and policy == "leave" then
             payload.warning = "applied migrations will remain in the database after uninstall"
         end
