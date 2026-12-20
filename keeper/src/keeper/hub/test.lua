@@ -2348,13 +2348,43 @@ local function define_tests()
                 local out, err = svc:uninstall({
                     component = "wippy/foo",
                     migration_policy = "block",
-                    dry_run = true,
                 })
 
                 test.is_nil(out)
                 test.eq(err_code(err), "DEPENDENCY_REQUIRED")
                 test.eq(err_kind(err), errors.CONFLICT)
                 test.eq(err_details(err).required_by["1"], "wippy/consumer")
+            end)
+
+            it("previews a required root as a blocked plan naming the modules that need it", function()
+                local entries = concat_entries(
+                    fixture_entries(),
+                    { root_dep("app.deps:consumer", "wippy/consumer") },
+                    installed_module("wippy/consumer", { "wippy/foo" })
+                )
+                local svc = hub.new({
+                    registry = fake_registry(entries),
+                    sql = fake_sql({ ["wippy.foo.migrations:001"] = true }),
+                    planner = planner,
+                }) :: any
+
+                for _, policy in ipairs({ "block", "leave" }) do
+                    local out, err = svc:uninstall({
+                        component = "wippy/foo",
+                        migration_policy = policy,
+                        dry_run = true,
+                    })
+
+                    test.is_nil(err)
+                    test.is_true(out.dry_run)
+                    test.is_false(out.applicable)
+                    test.eq(out.blocked.code, "DEPENDENCY_REQUIRED")
+                    test.eq(out.blocked.required_by[1], "wippy/consumer")
+                    test.contains(out.blocked.message, "still required by wippy/consumer")
+                    test.eq(out.dependency.component, "wippy/foo")
+                    test.is_nil(out.operation_id)
+                    test.eq(api_http.encoded_response(out, err).status, 200)
+                end
             end)
 
             it("allows explicit leave policy and returns a delete patch", function()
