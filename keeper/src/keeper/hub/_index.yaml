@@ -140,3 +140,18 @@ entries:
       llm: wippy.llm:llm
       prompt: wippy.llm:prompt
       planner: keeper.hub:planner
+
+  - name: bench
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub
+    source: file://bench.lua
+    modules:
+      - time
+    imports:
+      hub_service: keeper.hub:service
+      test: wippy.test:test
+    method: define_tests
+    pool:
+      size: 1
