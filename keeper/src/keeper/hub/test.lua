@@ -1863,17 +1863,22 @@ local function define_tests()
                     return svc:list_dependencies({})
                 end
 
-                for _ = 1, 5 do
+                local reads_per_computation
+                for call = 1, 5 do
                     local out, list_err = list()
                     test.is_nil(list_err)
                     test.eq(out.count, 1)
                     test.eq(out.module_count, 2)
                     test.eq(out.modules[2].used_by_count, 1)
+                    if call == 1 then
+                        reads_per_computation = state_reads
+                        test.is_true(reads_per_computation > 0)
+                    end
                     -- A caller changing its answer does not change the next one.
                     out.modules[1].name = "changed"
                     out.dependencies[1].component = "changed"
                 end
-                test.eq(state_reads, 1)
+                test.eq(state_reads, reads_per_computation)
 
                 local again, again_err = list()
                 test.is_nil(again_err)
@@ -1894,7 +1899,7 @@ local function define_tests()
                     test.eq(out.count, 2)
                     test.eq(out.module_count, 3)
                 end
-                test.eq(state_reads, 2)
+                test.eq(state_reads, 2 * reads_per_computation)
             end)
 
             it("reads migration status on every call at one registry version", function()
