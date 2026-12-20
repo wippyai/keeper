@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import Button from 'primevue/button'
 import { useApi, useConfig, useHost, useWippy } from '../composables/useWippy'
+import { signOut } from '../composables/signOut'
 import { useEvents } from '../composables/useEvents'
 import { kindColor, kindIcon } from '../api/registry'
 import { timeAgo } from '../api/sessions'
@@ -326,7 +327,7 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 function logout() {
-  host.logout()
+  return signOut(api, host)
 }
 
 watch(() => route.fullPath, () => {
