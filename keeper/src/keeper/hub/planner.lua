@@ -3162,14 +3162,7 @@ function Planner:plan_install(args)
     if not entry then return nil, entry_err end
     local data = entry.data :: DependencyEntryData
 
-    if not self.batch_entries then
-        local state, read_err = self:ownership_index():capture()
-        if not state then return nil, err("INTERNAL", tostring(read_err)) end
-        local lock = state.resolution and state.resolution.lock
-        if lock and lock.root_module == data.component then
-            return self:plan_single_deployment(args)
-        end
-    end
+    if not self.batch_entries then return self:plan_single_deployment(args) end
 
     local graph, graph_err = self:resolve_install_graph(data.component, data.version, {
         max_depth = planned_args.max_depth,
