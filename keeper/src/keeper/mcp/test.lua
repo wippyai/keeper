@@ -1727,6 +1727,7 @@ local function define_tests()
                     local state = mcp_broker._run_with(fake_channel, fake_time, mcp_stream_targets, {
                         SSE_IDLE_TIMEOUT = "test",
                         MCP_ACTIVITY_TOPIC = "mcp.activity",
+                        MCP_IDLE_PROBE_TOPIC = "mcp.idle_probe",
                         MCP_NOTIFY_TOPIC = "mcp.notify",
                         SSE_MESSAGE_TOPIC = "message",
                     }, fake_process, {
@@ -2130,6 +2131,7 @@ local function define_tests()
                     local state = mcp_broker._run_with(fake_channel, fake_time, mcp_stream_targets, {
                         SSE_IDLE_TIMEOUT = "test",
                         MCP_ACTIVITY_TOPIC = "mcp.activity",
+                        MCP_IDLE_PROBE_TOPIC = "mcp.idle_probe",
                         MCP_NOTIFY_TOPIC = "mcp.notify",
                         SSE_MESSAGE_TOPIC = "message",
                     }, fake_process, args)
