@@ -5860,7 +5860,9 @@ local function define_tests()
                 })
                 if hub_not_found then
                     catalog.versions.list = function(component)
-                        if component == "acme/local" then return nil, "not_found: module not found" end
+                        if component == "acme/local" then
+                            return nil, errors.new({ kind = errors.NOT_FOUND, message = "module not found" })
+                        end
                         return { items = { { version = "2.0.0" } }, total = 1, page = 1, page_size = 1 }, nil
                     end
                 end
@@ -5892,6 +5894,22 @@ local function define_tests()
                 test.eq(nodes["acme/local"].source, "replacement-tree-v1")
                 test.eq(nodes["acme/local"].requirements[1].name, "database")
                 test.not_nil(nodes["acme/child"])
+            end)
+
+            it("returns the native refusal when a replaced module the Hub does not serve needs a binding", function()
+                local native_err = errors.new({ kind = errors.INVALID, message = "unresolved requirements",
+                    details = { count = 1, errors = { "requirement tenant has no value" } } })
+                local catalog = fake_catalog({})
+                catalog.versions.list = function()
+                    return nil, errors.new({ kind = errors.NOT_FOUND, message = "module not found" })
+                end
+                local pl = planner.new({
+                    catalog = catalog,
+                    registry = fake_registry({}, nil, { plan = function() return nil, native_err end }),
+                }) :: any
+                local plan, plan_err = pl:plan_install({ component = "acme/local", version = "*" })
+                test.is_nil(plan)
+                test.contains(err_message(plan_err), "unresolved requirements")
             end)
 
             it("prefers the declared workspace replacement of an uninstalled module over its Hub releases", function()

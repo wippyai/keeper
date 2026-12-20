@@ -171,8 +171,16 @@ local function resolution_unavailable(e): boolean?
     return nil
 end
 
+-- The Hub answered that it does not serve the module.
+local function resolution_missing(e): boolean?
+    local ok, kind = pcall(function() return (e :: any):kind() end)
+    if ok and kind == errors.NOT_FOUND then return true end
+    return nil
+end
+
 local function hub_lookup_code(e): string
-    return resolution_unavailable(e) and "UNAVAILABLE" or "INTERNAL"
+    if resolution_unavailable(e) then return "UNAVAILABLE" end
+    return resolution_missing(e) and "NOT_FOUND" or "INTERNAL"
 end
 
 -- A resolution that failed because the Hub could not be reached is reported
@@ -180,12 +188,15 @@ end
 local function resolution_failure(rows)
     local summaries = {}
     local code = "CONFLICT"
+    local missing = false
     for _, row in ipairs(rows) do
         table.insert(summaries, tostring(row.module) .. " (" .. tostring(row.constraint) .. "): " .. tostring(row.message))
         if row.unavailable then code = "UNAVAILABLE" end
+        if row.missing then missing = true end
     end
-    return err(code, "dependency resolution failed: " .. table.concat(summaries, "; "),
+    local failure = err(code, "dependency resolution failed: " .. table.concat(summaries, "; "),
         { errors = M.position_keyed(rows) })
+    return failure, missing
 end
 
 local function err_details(e)
@@ -1689,6 +1700,7 @@ function Planner:resolve_install_graph(component, constraint, opts)
                                 message = err_message(select_err, "dependency resolution failed"),
                                 details = err_details(select_err),
                                 unavailable = resolution_unavailable(select_err),
+                                missing = resolution_missing(select_err),
                             })
                         else
                             local selected_item = selected :: VersionItem
@@ -3171,17 +3183,18 @@ function Planner:plan_install(args)
         end
     end
 
-    local graph, graph_err = self:resolve_install_graph(data.component, data.version, {
+    local graph, graph_err, hub_missing = self:resolve_install_graph(data.component, data.version, {
         max_depth = planned_args.max_depth,
         max_modules = planned_args.max_modules,
         dependency_id = entry.id,
     })
-    if not graph and not self.batch_entries and not resolution_unavailable(graph_err) then
-        -- The Hub does not serve every module the runtime resolves: a declared
-        -- workspace replacement supplies a module the Hub has never released.
-        -- The native preview is the authority on replacements, so the plan
-        -- continues through the native-first batch planner.
-        return self:plan_single_deployment(args)
+    if not graph and hub_missing then
+        -- The Hub does not serve a module the runtime may resolve from a
+        -- declared workspace replacement. The native preview is the authority
+        -- on replacements, so the plan continues through the native-first
+        -- batch planner; its refusal is the plan error.
+        if not self.batch_entries then return self:plan_single_deployment(args) end
+        if self.batch_diagnostic_error then return nil, self.batch_diagnostic_error end
     end
     if not graph then return nil, graph_err end
     if self.batch_diagnostics and not merge_native_requirements(graph, self.batch_diagnostics, true) then
