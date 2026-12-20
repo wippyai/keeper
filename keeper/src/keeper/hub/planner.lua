@@ -3162,13 +3162,27 @@ function Planner:plan_install(args)
     if not entry then return nil, entry_err end
     local data = entry.data :: DependencyEntryData
 
-    if not self.batch_entries then return self:plan_single_deployment(args) end
+    if not self.batch_entries then
+        local state, read_err = self:ownership_index():capture()
+        if not state then return nil, err("INTERNAL", tostring(read_err)) end
+        local lock = state.resolution and state.resolution.lock
+        if lock and lock.root_module == data.component then
+            return self:plan_single_deployment(args)
+        end
+    end
 
     local graph, graph_err = self:resolve_install_graph(data.component, data.version, {
         max_depth = planned_args.max_depth,
         max_modules = planned_args.max_modules,
         dependency_id = entry.id,
     })
+    if not graph and not self.batch_entries and not resolution_unavailable(graph_err) then
+        -- The Hub does not serve every module the runtime resolves: a declared
+        -- workspace replacement supplies a module the Hub has never released.
+        -- The native preview is the authority on replacements, so the plan
+        -- continues through the native-first batch planner.
+        return self:plan_single_deployment(args)
+    end
     if not graph then return nil, graph_err end
     if self.batch_diagnostics and not merge_native_requirements(graph, self.batch_diagnostics, true) then
         return nil, self.batch_diagnostic_error
