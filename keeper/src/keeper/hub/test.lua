@@ -1868,7 +1868,7 @@ local function define_tests()
                     test.is_nil(list_err)
                     test.eq(out.count, 1)
                     test.eq(out.module_count, 2)
-                    test.eq(out.dependencies[1].used_by_count, 1)
+                    test.eq(out.modules[2].used_by_count, 1)
                     -- A caller changing its answer does not change the next one.
                     out.modules[1].name = "changed"
                     out.dependencies[1].component = "changed"
