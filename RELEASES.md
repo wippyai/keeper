@@ -1,5 +1,12 @@
 # Release Notes
 
+## keeper/keeper 0.5.133
+
+The Hub dependency listing (Modules screen, `/keeper/hub/dependencies` and the
+`hub_dependencies` tool) computes the installed-module inventory once per
+registry version instead of on every call, so repeated reads cost a version
+check. Migration status is still read on every call.
+
 ## keeper/keeper 0.5.132
 
 The Modules uninstall preview answers a refused removal (applied migrations
