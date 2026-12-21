@@ -35,7 +35,7 @@ entries:
   - name: search
     kind: function.lua
     meta:
-      comment: Full-text search across state entries
+      comment: Full-text search across state entries, ordered by ascending id
       depends_on:
         - ns:app
         - keeper.state:db
@@ -54,7 +54,7 @@ entries:
   - name: search.endpoint
     kind: http.endpoint
     meta:
-      comment: FTS search endpoint
+      comment: FTS search endpoint returning matching entries ordered by ascending id
       depends_on:
         - ns:app
       router: app:api

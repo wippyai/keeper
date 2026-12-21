@@ -79,8 +79,11 @@ local function list_agents(args)
     end
 
     table.sort(out, function(a, b)
-        if a.order == b.order then return tostring(a.title) < tostring(b.title) end
-        return (a.order or 500) < (b.order or 500)
+        local ao, bo = a.order or 500, b.order or 500
+        if ao ~= bo then return ao < bo end
+        local at, bt = tostring(a.title or ""), tostring(b.title or "")
+        if at ~= bt then return at < bt end
+        return tostring(a.id or "") < tostring(b.id or "")
     end)
 
     local total = #out

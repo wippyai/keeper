@@ -19,6 +19,12 @@ local validate = require("mcp_validate")
 
 local M = {}
 
+M._registry = nil
+
+local function get_registry()
+    return M._registry or registry
+end
+
 local function count_keys(t)
     local n = 0
     for _ in pairs(t or {}) do n = n + 1 end
@@ -205,6 +211,8 @@ local function namespace_match(entry_ns, filter_ns)
     return entry_ns:sub(1, #filter_ns + 1) == filter_ns .. "."
 end
 
+-- Lists registry tools visible to this session, ordered by ascending id,
+-- capped to limit.
 function M.list_tools(args, session)
     args = args or {}
     local include_schema = args.include_schema
@@ -212,7 +220,14 @@ function M.list_tools(args, session)
     local limit = tonumber(args.limit) or DEFAULT_LIST_LIMIT
     if limit < 1 then limit = 1 end
 
-    local entries = registry.find({ ["meta.type"] = TOOL_META_TYPE }) or {}
+    local raw_entries = get_registry().find({ ["meta.type"] = TOOL_META_TYPE }) or {}
+    local entries = {}
+    for _, e in ipairs(raw_entries) do
+        table.insert(entries, e)
+    end
+    table.sort(entries, function(a, b)
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
 
     local out = {}
     for _, e in ipairs(entries) do
@@ -257,7 +272,6 @@ function M.list_tools(args, session)
         end
     end
 
-    table.sort(out, function(a, b) return a.id < b.id end)
     return { count = #out, tools = out }
 end
 

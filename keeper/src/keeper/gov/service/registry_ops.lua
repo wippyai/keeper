@@ -13,6 +13,12 @@ local gov_consts = require("gov_consts")
 
 local M = {}
 
+M._registry = nil
+
+local function get_registry()
+    return M._registry or registry
+end
+
 M.ERR = {
     BAD_REQUEST  = "bad_request",
     NOT_FOUND    = "not_found",
@@ -194,6 +200,8 @@ function M.get_entry(entry_id)
     }
 end
 
+-- Lists matching registry entries ordered by ascending id, then applies
+-- offset/limit pagination.
 function M.list_entries(params)
     params = params or {}
     local limit = tonumber(params.limit) or 100
@@ -208,11 +216,12 @@ function M.list_entries(params)
     if kind and kind ~= "" then criteria[".kind"] = kind end
     if meta_type and meta_type ~= "" then criteria["meta.type"] = meta_type end
 
+    local reg = get_registry()
     local entries, err
     if next(criteria) then
-        entries, err = registry.find(criteria)
+        entries, err = reg.find(criteria)
     else
-        local snapshot, snap_err = registry.snapshot()
+        local snapshot, snap_err = reg.snapshot()
         if not snapshot then
             return fail(M.ERR.INTERNAL, "Failed to get registry snapshot: " .. tostring(snap_err))
         end
@@ -223,21 +232,29 @@ function M.list_entries(params)
         return fail(M.ERR.INTERNAL, "Failed to get entries: " .. tostring(err))
     end
 
+    -- Copy into a fresh list before sorting so shared snapshot slices stay untouched.
+    local matched = {}
     if query and query ~= "" then
-        local filtered = {}
         for _, entry in ipairs(entries) do
             if M.entry_matches_query(entry, query) then
-                table.insert(filtered, entry)
+                table.insert(matched, entry)
             end
         end
-        entries = filtered
+    else
+        for _, entry in ipairs(entries) do
+            table.insert(matched, entry)
+        end
     end
 
-    local total = #entries
+    table.sort(matched, function(a, b)
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
+
+    local total = #matched
     local end_index = math.min(offset + limit, total)
     local page = {}
     for i = offset + 1, end_index do
-        local entry = entries[i]
+        local entry = matched[i]
         if entry then
             table.insert(page, {
                 id   = entry.id,
@@ -262,7 +279,7 @@ function M.list_entries(params)
 end
 
 function M.list_namespaces()
-    local snapshot, err = registry.snapshot()
+    local snapshot, err = get_registry().snapshot()
     if not snapshot then
         return fail(M.ERR.INTERNAL, "Failed to get registry snapshot: " .. tostring(err))
     end

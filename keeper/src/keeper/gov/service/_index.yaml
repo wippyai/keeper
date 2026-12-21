@@ -130,7 +130,7 @@ entries:
   - name: registry_ops
     kind: library.lua
     meta:
-      comment: Registry CRUD business layer — snapshot reads, filter/pagination, namespace grouping, update-entry orchestration via governance publish
+      comment: Registry CRUD business layer — snapshot reads, ascending-id filter/pagination, namespace grouping, update-entry orchestration via governance publish
     source: file://registry_ops.lua
     modules:
       - registry
@@ -144,7 +144,7 @@ entries:
     kind: function.lua
     meta:
       type: test
-      comment: Pure tests for registry_ops helpers (deep_copy, is_empty_table, is_json_array, merge_explicit, apply_updates, entry_matches_query)
+      comment: Tests for registry_ops helpers and list_entries ordering/pagination
       suite: governance
     source: file://registry_ops_test.lua
     modules:
