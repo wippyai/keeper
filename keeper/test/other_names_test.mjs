@@ -75,7 +75,7 @@ test('every route answers on the router the app names', { timeout: 180000 }, asy
     const ended = new Promise(done => child.on('exit', done))
     t.after(async () => { child.kill('SIGTERM'); await ended })
     await new Promise((ready, reject) => {
-        const read = chunk => { output += chunk; if (output.includes('runtime ready')) ready() }
+        const read = chunk => { output += chunk; if (output.includes('service app:web is running')) ready() }
         child.stdout.on('data', read)
         child.stderr.on('data', read)
         child.on('exit', () => reject(new Error(output.trim().split('\n').slice(-8).join('\n'))))
