@@ -131,6 +131,7 @@ entries:
       hub_migrations_tool: keeper.hub.tools:migrations
       hub_service: keeper.hub:service
       consumer_uses: keeper.hub:consumer_uses
+      plan_guard: keeper.hub:plan_guard
       planner: keeper.hub:planner
       ownership: keeper.hub:ownership
       security_scan: keeper.hub:security_scan

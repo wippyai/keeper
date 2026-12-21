@@ -961,12 +961,15 @@ end
 
 local release_of = plan_guard.release_of
 
-local function expected_resolution_for(args, native_plan)
-    local confirmed, confirmed_err = plan_guard.parse_option(args and args.planned_resolution)
-    if confirmed_err then return nil, confirmed_err end
-    local planned = plan_guard.from_resolution(native_plan and native_plan.resolution)
+local function expected_resolution_for(confirmed, native_plan)
+    local planned
+    if native_plan then
+        local res_err
+        planned, res_err = plan_guard.from_resolution(native_plan.resolution)
+        if not planned then return nil, res_err end
+    end
     if confirmed and planned then
-        local drift_err = plan_guard.compare(confirmed, { modules = planned })
+        local drift_err = plan_guard.compare(confirmed, planned)
         if drift_err then return nil, drift_err end
     end
     return confirmed or planned, nil
@@ -1034,7 +1037,7 @@ function Service:prepare_install(args, reviewed_plan)
     }, nil
 end
 
-function Service:install_batch(args, opts)
+function Service:install_batch(args, opts, confirmed_resolution)
     local dependencies = args.dependencies
     if not is_array(dependencies) or #dependencies == 0 then
         return nil, err("BAD_REQUEST", "dependencies must be a non-empty array")
@@ -1042,11 +1045,11 @@ function Service:install_batch(args, opts)
 
     local batch, batch_err = self:plan_install(args)
     if not batch then return nil, batch_err end
-    return self:apply_install_batch(args, opts, batch)
+    return self:apply_install_batch(args, opts, batch, nil, confirmed_resolution)
 end
 
-function Service:apply_install_batch(args, opts, batch, single_plan)
-    local expected_resolution, expected_err = expected_resolution_for(args, batch.native_plan)
+function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_resolution)
+    local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, batch.native_plan)
     if expected_err then return nil, expected_err end
     -- A deployment-root update can carry forward configured child roots.
     -- Apply the complete plan, including those roots, in the same transaction.
@@ -1717,14 +1720,17 @@ function Service:install(args, opts)
     args = args or {}
     opts = opts or {}
 
+    local confirmed_resolution, confirmed_err = plan_guard.parse_option(args.planned_resolution)
+    if confirmed_err then return nil, confirmed_err end
+
     if args.dependencies ~= nil then
-        return self:install_batch(args, opts)
+        return self:install_batch(args, opts, confirmed_resolution)
     end
 
     local plan, plan_err, deployment = self:plan_install(args)
     if not plan then return nil, plan_err end
-    if deployment then return self:apply_install_batch(args, opts, deployment, plan) end
-    local expected_resolution, expected_err = expected_resolution_for(args, plan.native_plan)
+    if deployment then return self:apply_install_batch(args, opts, deployment, plan, confirmed_resolution) end
+    local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, plan.native_plan)
     if expected_err then return nil, expected_err end
     local prepared, prepare_err = self:prepare_install(args, plan)
     if not prepared then return nil, prepare_err end

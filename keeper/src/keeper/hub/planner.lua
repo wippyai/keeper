@@ -3051,9 +3051,10 @@ function Planner:plan_batch(args)
             return nil, err("CONFLICT", "Retained dependency configuration changes the application package selection. Plan an exact application version.")
         end
     end
+    local planned_resolution, res_err = plan_guard.from_resolution(native.resolution)
+    if not planned_resolution then return nil, res_err end
     result.native_plan = {digest = native.digest, resolution = native.resolution}
-    local planned_resolution = plan_guard.from_resolution(native.resolution)
-    if planned_resolution then result.install_payload.planned_resolution = planned_resolution end
+    result.install_payload.planned_resolution = planned_resolution
     local selection, selection_err = self:batch_migration_selection(result.plans)
     if not selection then return nil, selection_err end
     result.migration_selection = selection
@@ -3122,9 +3123,7 @@ function Planner:plan_single_deployment(args)
     plan.applicable = batch.applicable
     plan.install_payload = shallow_copy(plan.install_payload)
     plan.install_payload.requirement_bindings = args.requirement_bindings or {}
-    if batch.install_payload and batch.install_payload.planned_resolution then
-        plan.install_payload.planned_resolution = batch.install_payload.planned_resolution
-    end
+    plan.install_payload.planned_resolution = batch.install_payload.planned_resolution
     plan.retained_dependencies = {}
     plan.requirements = shallow_copy(plan.requirements)
     plan.parameter_values = shallow_copy(plan.parameter_values)
@@ -3266,8 +3265,6 @@ function Planner:plan_install(args)
     local bindings, bindings_err = self:plan_binding_dependencies(req_plan.requirements, entry)
     if not bindings then return nil, bindings_err end
 
-    local planned_resolution = not self.batch_entries and native_plan
-        and plan_guard.from_resolution(native_plan.resolution) or nil
     local install_payload: { [string]: any } = {
         id = entry.id,
         namespace = M.dependency_summary(entry).namespace,
@@ -3278,7 +3275,11 @@ function Planner:plan_install(args)
         requirement_bindings = reviewed,
         migration_policy = M.migration_policy_for(planned_args),
     }
-    if planned_resolution then install_payload.planned_resolution = planned_resolution end
+    if not self.batch_entries and native_plan then
+        local planned_resolution, res_err = plan_guard.from_resolution(native_plan.resolution)
+        if not planned_resolution then return nil, res_err end
+        install_payload.planned_resolution = planned_resolution
+    end
 
     return {
         dependency = M.dependency_summary(entry),

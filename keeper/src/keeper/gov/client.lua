@@ -91,6 +91,13 @@ local function handle_response(response, operation_name)
             details = response.details,
         })
     end
+    if type(response.details) == "table" and response.details.code == "BAD_REQUEST" then
+        return nil, errors.new({
+            kind = errors.INVALID,
+            message = response.message,
+            details = response.details,
+        })
+    end
     return nil, format_detailed_error(response)
 end
 

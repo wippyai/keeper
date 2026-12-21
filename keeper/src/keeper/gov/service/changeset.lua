@@ -202,6 +202,12 @@ end
 
 local function execute_changeset(changeset, options, request_id, user_id, reg)
     reg = reg or registry
+    local expected_resolution, expected_err = plan_guard.parse_option(options and options.expected_resolution)
+    if expected_err then
+        return failed_result(expected_err:message(), expected_err:message(), request_id, user_id, {
+            details = expected_err:details(),
+        })
+    end
     log:info("Executing changeset", {
         changeset_count = #changeset,
         options = options,
@@ -274,14 +280,6 @@ local function execute_changeset(changeset, options, request_id, user_id, reg)
     local extra_ops, extra_warnings, plan, plan_err = M.prepare_before_apply(changes, changeset, request_id, user_id)
     for _, op in ipairs(extra_ops) do stage(op) end
 
-    local expected_resolution, expected_err = plan_guard.parse_option(options.expected_resolution)
-    if expected_err then
-        return failed_result(expected_err:message(), expected_err:message(), request_id, user_id, {
-            details = expected_err:details(),
-            before_apply_warnings = extra_warnings,
-        })
-    end
-
     local needs_plan = options.validate_consumer_uses == true or expected_resolution ~= nil
     if needs_plan then
         -- Apply the exact native plan checked here, including observer ops.
@@ -290,7 +288,14 @@ local function execute_changeset(changeset, options, request_id, user_id, reg)
             return failed_result("Failed to plan changes before apply: " .. tostring(plan_err), plan_err, request_id, user_id)
         end
         if expected_resolution then
-            local drift_err = plan_guard.compare(expected_resolution, plan.resolution)
+            local actual_resolution, res_err = plan_guard.from_resolution(plan.resolution)
+            if not actual_resolution then
+                return failed_result(res_err:message(), res_err:message(), request_id, user_id, {
+                    details = res_err:details(),
+                    before_apply_warnings = extra_warnings,
+                })
+            end
+            local drift_err = plan_guard.compare(expected_resolution, actual_resolution)
             if drift_err then
                 return failed_result(drift_err:message(), drift_err:message(), request_id, user_id, {
                     details = drift_err:details(),

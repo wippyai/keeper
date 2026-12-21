@@ -345,7 +345,7 @@ return { run = run }
                     local modules = current_resolution_modules()
                     test.is_true(#modules >= 2, "test host must report at least two resolved modules")
                     local first, second = modules[1], modules[2]
-                    local first_available = first.version
+                    local first_available, second_available = first.version, second.version
                     first.version = "0.0.1"
                     second.version = "0.0.2"
 
@@ -369,10 +369,41 @@ return { run = run }
                     test.eq(details.module, first.module)
                     test.eq(details.planned_version, "0.0.1")
                     test.eq(details.available_version, first_available)
+                    test.eq(details.modules["1"].module, first.module)
+                    test.eq(details.modules["1"].planned_version, "0.0.1")
+                    test.eq(details.modules["1"].available_version, first_available)
+                    test.eq(details.modules["2"].module, second.module)
+                    test.eq(details.modules["2"].planned_version, "0.0.2")
+                    test.eq(details.modules["2"].available_version, second_available)
                     test.eq(apply_err:message(), string.format(
                         "%s %s and 1 more module were published while this update was being prepared. Nothing was changed. Start the update again.",
                         first.module, first_available))
                     test.eq(registry.current_version():id(), before)
+                end)
+            end)
+
+            it("refuses malformed expected_resolution at the governance border with BAD_REQUEST", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:badopt", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    for _, malformed in ipairs({
+                        { modules = { { name = "wippy/dataflow", version = "0.7.47" } } },
+                        { { name = "wippy/dataflow", version = "0.7.47" } },
+                    }) do
+                        local result, apply_err = gov_client.request_changes(
+                            { { kind = "entry.create", entry = entry } },
+                            { expected_resolution = malformed }
+                        )
+                        if registry.get("planprobe:badopt") then
+                            gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:badopt" } } })
+                        end
+                        test.is_nil(result)
+                        test.not_nil(apply_err)
+                        test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.INVALID))
+                        test.eq(apply_err:details().code, "BAD_REQUEST")
+                        test.eq(registry.current_version():id(), before)
+                        test.is_nil(registry.get("planprobe:badopt"))
+                    end
                 end)
             end)
 

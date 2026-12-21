@@ -21,6 +21,7 @@ local sql = require("sql")
 local store = require("store")
 local gov_consts = require("gov_consts")
 local consumer_uses = require("consumer_uses")
+local plan_guard = require("plan_guard")
 local time = require("time")
 
 local function fake_managed_governance(namespaces)
@@ -8964,6 +8965,9 @@ local function define_tests()
                 test.eq(err_details(install_err).module, transitive)
                 test.eq(err_details(install_err).planned_version, "0.7.47")
                 test.eq(err_details(install_err).available_version, "0.7.48")
+                test.eq(err_details(install_err).modules["1"].module, transitive)
+                test.eq(err_details(install_err).modules["1"].planned_version, "0.7.47")
+                test.eq(err_details(install_err).modules["1"].available_version, "0.7.48")
                 test.eq(state.version, 90)
                 test.eq(gov_state.publish_calls or 0, 0)
                 test.eq(gov_state.restore_calls or 0, 0)
@@ -9023,6 +9027,116 @@ local function define_tests()
                 test.eq(state.version, 90)
                 test.eq(gov_state.restore_calls or 0, 0)
                 test.is_nil(next(migrated))
+            end)
+
+            describe("plan_guard strict forms", function()
+                it("refuses malformed runtime resolutions in from_resolution", function()
+                    local bad = {
+                        nil,
+                        "1.0.0",
+                        {},
+                        { modules = "bad" },
+                        { modules = { a = "1.0.0" } },
+                        { modules = { "wippy/dataflow" } },
+                        { modules = { { module = "wippy/dataflow", version = "0.7.47" } } },
+                        { modules = { { name = "", version = "0.7.47" } } },
+                        { modules = { { name = "wippy/dataflow", version = "" } } },
+                        { modules = {
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                        } },
+                        { modules = {
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                            { name = "wippy/dataflow", version = "0.7.48" },
+                        } },
+                    }
+                    for i = 1, 11 do
+                        local list, res_err = plan_guard.from_resolution(bad[i])
+                        test.is_nil(list)
+                        test.not_nil(res_err)
+                        test.eq(err_kind(res_err), errors.INTERNAL)
+                    end
+                    local ok_list, ok_err = plan_guard.from_resolution({ modules = {
+                        { name = "wippy/dataflow", version = "0.7.47", digest = "sha256:abc", source = "hub" },
+                        { name = "acme/alpha", version = "1.0.0" },
+                    } })
+                    test.is_nil(ok_err)
+                    test.eq(#ok_list, 2)
+                    test.eq(ok_list[1].module, "acme/alpha")
+                    test.eq(ok_list[2].module, "wippy/dataflow")
+                end)
+
+                it("refuses removed or malformed forms in parse_option with BAD_REQUEST", function()
+                    local omitted, omitted_err = plan_guard.parse_option(nil)
+                    test.is_nil(omitted)
+                    test.is_nil(omitted_err)
+
+                    local bad = {
+                        "not-a-list",
+                        42,
+                        { modules = { { module = "wippy/dataflow", version = "0.7.47" } } },
+                        { ["wippy/dataflow"] = "0.7.47" },
+                        { "wippy/dataflow" },
+                        { { name = "wippy/dataflow", version = "0.7.47" } },
+                        { { module = "wippy/dataflow", version = "0.7.47", extra = true } },
+                        { { module = "", version = "0.7.47" } },
+                        { { module = "wippy/dataflow", version = "" } },
+                        {
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                        },
+                        {
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                            { module = "wippy/dataflow", version = "0.7.48" },
+                        },
+                    }
+                    for _, input in ipairs(bad) do
+                        local list, opt_err = plan_guard.parse_option(input)
+                        test.is_nil(list)
+                        test.not_nil(opt_err)
+                        test.eq(err_kind(opt_err), errors.INVALID)
+                        test.eq(err_code(opt_err), "BAD_REQUEST")
+                    end
+                end)
+
+                it("lists every changed module in details.modules", function()
+                    local expected = assert(plan_guard.parse_option({
+                        { module = "acme/alpha", version = "1.0.0" },
+                        { module = "acme/same", version = "v2.0.0+build.1" },
+                        { module = "wippy/dataflow", version = "0.7.47" },
+                    }))
+                    local actual = assert(plan_guard.from_resolution({ modules = {
+                        { name = "acme/alpha", version = "1.1.0" },
+                        { name = "acme/same", version = "2.0.0" },
+                        { name = "wippy/dataflow", version = "0.7.48" },
+                    } }))
+                    local drift_err = plan_guard.compare(expected, actual)
+                    test.not_nil(drift_err)
+                    test.eq(err_code(drift_err), "PLAN_OUTDATED")
+                    local d = err_details(drift_err)
+                    test.eq(d.module, "acme/alpha")
+                    test.eq(d.modules["1"].module, "acme/alpha")
+                    test.eq(d.modules["1"].planned_version, "1.0.0")
+                    test.eq(d.modules["1"].available_version, "1.1.0")
+                    test.eq(d.modules["2"].module, "wippy/dataflow")
+                    test.eq(d.modules["2"].planned_version, "0.7.47")
+                    test.eq(d.modules["2"].available_version, "0.7.48")
+                    test.is_nil(d.modules["3"])
+                end)
+
+                it("refuses malformed planned_resolution at the install border before governance", function()
+                    local svc, _, state, gov_state, migrated, _, consumer = transitive_drift_fixture()
+                    local out, install_err = svc:install({
+                        dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                        planned_resolution = { modules = { { name = consumer, version = "2.0.0" } } },
+                    }, { actor_id = "admin-1" })
+                    test.is_nil(out)
+                    test.eq(err_code(install_err), "BAD_REQUEST")
+                    test.eq(err_kind(install_err), errors.INVALID)
+                    test.eq(gov_state.publish_calls or 0, 0)
+                    test.eq(state.version, 90)
+                    test.is_nil(next(migrated))
+                end)
             end)
 
             -- wippy/foo moves from v1.2.3 to v1.3.0 and ships two bootloaders.
