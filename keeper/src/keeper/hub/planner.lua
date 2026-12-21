@@ -1724,6 +1724,9 @@ function Planner:resolve_install_graph(component, constraint, opts)
                             local installed = ctx.installed_names[ref] == true
                             if not installed then installed = self:module_installed(ref) == true end
                             node.installed = installed
+                            if installed_versions[ref] and installed_versions[ref] ~= "" then
+                                node.installed_version = installed_versions[ref]
+                            end
                             node.shared = ctx.shared_names[ref] == true
 
                             node_by_ref[ref] = node
@@ -3058,6 +3061,9 @@ function Planner:plan_batch(args)
     local selection, selection_err = self:batch_migration_selection(result.plans)
     if not selection then return nil, selection_err end
     result.migration_selection = selection
+    local migration_modules = {}
+    for _, row in ipairs(selection) do migration_modules[row.module] = true end
+    result.planned_migrations = self:collect_planned_migrations(migration_modules)
     return result, nil
 end
 
@@ -3155,7 +3161,33 @@ function Planner:plan_single_deployment(args)
         if row.missing then table.insert(plan.missing_requirements, row.parameter_name) end
     end
     plan.requirement_count = #plan.requirements
+    plan.planned_migrations = batch.planned_migrations
     return plan, nil, batch
+end
+
+function Planner:collect_planned_migrations(module_set)
+    local out = {}
+    if type(self.native_entries) ~= "table" or type(module_set) ~= "table" then return out end
+    for _, entry in ipairs(self.native_entries) do
+        local meta = type(entry) == "table" and entry.meta or nil
+        if type(meta) == "table" and meta.type == "migration" then
+            local owner = entry.registry and trim(entry.registry.owner) or ""
+            if owner ~= "" and module_set[owner] then
+                out[#out + 1] = {
+                    id = entry.id,
+                    module = owner,
+                    target_db = meta.target_db,
+                    timestamp = meta.timestamp,
+                }
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        local ta, tb = tostring(a.timestamp or ""), tostring(b.timestamp or "")
+        if ta ~= tb then return ta < tb end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    return out
 end
 
 function Planner:plan_install(args)
@@ -3281,6 +3313,12 @@ function Planner:plan_install(args)
         install_payload.planned_resolution = planned_resolution
     end
 
+    local graph_modules = {}
+    for _, node in ipairs(graph) do
+        if node.module and node.module ~= "" then graph_modules[node.module] = true end
+    end
+    local planned_migrations = self:collect_planned_migrations(graph_modules)
+
     return {
         dependency = M.dependency_summary(entry),
         native_plan = native_plan and {digest = native_plan.digest, resolution = native_plan.resolution} or nil,
@@ -3295,6 +3333,7 @@ function Planner:plan_install(args)
         recommended_parameters = req_plan.parameters,
         binding_dependencies = bindings,
         migration_policy = M.migration_policy_for(planned_args),
+        planned_migrations = planned_migrations,
         install_payload = install_payload,
     }, nil
 end

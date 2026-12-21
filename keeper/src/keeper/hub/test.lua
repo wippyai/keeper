@@ -6759,6 +6759,517 @@ local function define_tests()
                 test.eq((calls.uninstall :: any).opts.actor_id, "admin-1")
             end)
 
+            it("shapes plan, install dry_run, and uninstall answers for decision-making without full graph/native bloat", function()
+                local resolution_modules = {}
+                local planned_resolution = {}
+                for i = 1, 85 do
+                    local mod = string.format("kickside/mod-%02d", i)
+                    local ver = "0.2.108"
+                    resolution_modules[i] = {
+                        name = mod,
+                        version = ver,
+                        digest = string.rep("a", 64),
+                        source = "hub",
+                        dependencies = {
+                            { module = "kickside/core", constraint = ">=0.3.70" },
+                            { module = "kickside/contract", constraint = ">=0.3.8" },
+                        },
+                    }
+                    planned_resolution[i] = { module = mod, version = ver }
+                end
+                resolution_modules[#resolution_modules + 1] = {
+                    name = "acme/widget",
+                    version = "1.2.0",
+                    digest = string.rep("b", 64),
+                    source = "hub",
+                }
+                planned_resolution[#planned_resolution + 1] = { module = "acme/widget", version = "1.2.0" }
+
+                local suggestions = {}
+                for i = 1, 25 do
+                    suggestions[i] = {
+                        value = string.format("app.ns%02d:resource_%02d", i, i),
+                        label = string.format("app.ns%02d:resource_%02d - Registered resource %02d", i, i, i),
+                        source = "registry",
+                        kind = "http.router",
+                        description = string.rep("Detailed registry entry description. ", 4),
+                    }
+                end
+
+                local graph = {
+                    {
+                        module = "acme/widget",
+                        org = "acme",
+                        name = "widget",
+                        namespace = "acme.widget",
+                        version = "1.2.0",
+                        installed = false,
+                        direct = true,
+                        depth = 0,
+                        path = "acme/widget",
+                        constraint = ">=1.0.0",
+                        constraints = { { constraint = ">=1.0.0", required_by = "root", path = "acme/widget" } },
+                        dependencies = { { module = "acme/shared", version_constraint = ">=0.5.0" } },
+                        requirements = {
+                            { name = "api_router", description = "HTTP router for widget endpoints" },
+                            { name = "target_db", description = "Database for widget tables" },
+                        },
+                        entry_kinds = { "function.lua", "http.endpoint", "registry.entry" },
+                        lua_modules = { "json", "sql", "http", "security" },
+                        digest = string.rep("b", 64),
+                    },
+                    {
+                        module = "acme/shared",
+                        org = "acme",
+                        name = "shared",
+                        namespace = "acme.shared",
+                        version = "0.6.0",
+                        installed = true,
+                        installed_version = "0.5.0",
+                        direct = false,
+                        depth = 1,
+                        path = "acme/widget > acme/shared",
+                        constraint = ">=0.5.0",
+                        constraints = { { constraint = ">=0.5.0", required_by = "acme/widget", path = "acme/widget > acme/shared" } },
+                        dependencies = {},
+                        requirements = {},
+                        entry_kinds = { "library.lua" },
+                        lua_modules = { "json" },
+                        digest = string.rep("c", 64),
+                    },
+                }
+                for i = 1, 18 do
+                    graph[#graph + 1] = {
+                        module = string.format("kickside/mod-%02d", i),
+                        org = "kickside",
+                        name = string.format("mod-%02d", i),
+                        namespace = string.format("kickside.mod_%02d", i),
+                        version = "0.2.108",
+                        installed = true,
+                        installed_version = "0.2.108",
+                        direct = false,
+                        depth = 2,
+                        path = "acme/widget > acme/shared > " .. string.format("kickside/mod-%02d", i),
+                        constraint = "*",
+                        constraints = { { constraint = "*", required_by = "acme/shared", path = "acme/shared" } },
+                        dependencies = { { module = "kickside/core", version_constraint = "*" } },
+                        requirements = { { name = "env_storage", description = "Host supplied env storage" } },
+                        entry_kinds = { "library.lua", "function.lua" },
+                        lua_modules = { "json", "registry" },
+                        digest = string.rep("d", 64),
+                    }
+                end
+
+                local requirements = {
+                    {
+                        name = "api_router",
+                        short_name = "api_router",
+                        parameter_name = "acme.widget:api_router",
+                        full_id = "acme.widget:api_router",
+                        module = "acme/widget",
+                        namespace = "acme.widget",
+                        version = "1.2.0",
+                        depth = 0,
+                        dependency_path = "acme/widget",
+                        description = "HTTP router for widget endpoints",
+                        expected_kind = "http.router",
+                        required = true,
+                        value = "",
+                        value_source = "empty",
+                        invalid = false,
+                        missing = true,
+                        transitive = false,
+                        targets = { { entry = "acme.widget:ep", path = ".meta.router" } },
+                        suggestions = suggestions,
+                    },
+                }
+                local param_values = { ["acme.widget:api_router"] = "" }
+                for i = 1, 20 do
+                    local id = string.format("acme.widget:opt_%02d", i)
+                    requirements[#requirements + 1] = {
+                        name = string.format("opt_%02d", i),
+                        short_name = string.format("opt_%02d", i),
+                        parameter_name = id,
+                        full_id = id,
+                        module = "acme/widget",
+                        namespace = "acme.widget",
+                        version = "1.2.0",
+                        depth = 0,
+                        dependency_path = "acme/widget",
+                        description = "Pre-resolved host binding " .. tostring(i),
+                        expected_kind = "http.router",
+                        required = true,
+                        value = "app:api",
+                        value_source = "default",
+                        invalid = false,
+                        missing = false,
+                        transitive = false,
+                        targets = { { entry = "acme.widget:ep_" .. tostring(i), path = ".meta.router" } },
+                        suggestions = suggestions,
+                    }
+                    param_values[id] = "app:api"
+                end
+
+                local full_plan = {
+                    dependency = {
+                        id = "app.managed:acme.widget",
+                        namespace = "app.managed",
+                        name = "acme.widget",
+                        component = "acme/widget",
+                        version = ">=1.0.0",
+                        parameters = {},
+                        meta = {},
+                    },
+                    native_plan = {
+                        digest = "sha256:plan-digest-1",
+                        resolution = {
+                            lock = { root_module = "kickside/kickside", modules = resolution_modules },
+                            modules = resolution_modules,
+                        },
+                    },
+                    graph = graph,
+                    module_count = #graph,
+                    requirements = requirements,
+                    requirement_count = #requirements,
+                    missing_requirements = { "acme.widget:api_router" },
+                    applicable = false,
+                    parameter_values = param_values,
+                    recommended_parameters = {},
+                    binding_dependencies = {},
+                    migration_policy = "up",
+                    planned_migrations = {
+                        {
+                            id = "acme.widget.migrations:001_init",
+                            module = "acme/widget",
+                            target_db = "app:db",
+                            timestamp = "2026-12-01T00:00:00Z",
+                        },
+                    },
+                    install_payload = {
+                        id = "app.managed:acme.widget",
+                        namespace = "app.managed",
+                        component = "acme/widget",
+                        version = ">=1.0.0",
+                        parameters = {},
+                        requirement_bindings = {},
+                        migration_policy = "up",
+                        planned_resolution = planned_resolution,
+                    },
+                }
+
+                local full_dry_run = {
+                    dependency = full_plan.dependency,
+                    patches = {
+                        { target = "entry", id = "app.managed:acme.widget", op = "set", entry = { id = "app.managed:acme.widget", kind = "ns.dependency", data = { component = "acme/widget", version = ">=1.0.0" } } },
+                    },
+                    migration_policy = "up",
+                    plan = full_plan,
+                    dry_run = true,
+                    execution = {
+                        { step = "validation", status = "planned" },
+                        { step = "governance", status = "planned" },
+                        { step = "migrations", status = "planned" },
+                        { step = "bootloaders", status = "planned" },
+                    },
+                }
+
+                local full_apply = {
+                    dependency = full_plan.dependency,
+                    patches = full_dry_run.patches,
+                    migration_policy = "up",
+                    plan = full_plan,
+                    operation_id = "op-1",
+                    migrations = {
+                        operation = "up",
+                        count = 1,
+                        entry_ids = { "acme.widget.migrations:001_init" },
+                        migrations = full_plan.planned_migrations,
+                    },
+                    warnings = {},
+                    execution = {
+                        { step = "validation", status = "completed" },
+                        { step = "governance", status = "completed" },
+                        { step = "migrations", status = "completed" },
+                        { step = "bootloaders", status = "completed" },
+                    },
+                }
+
+                local full_uninstall_dry = {
+                    dependency = full_plan.dependency,
+                    patches = { { target = "entry", id = "app.managed:acme.widget", op = "delete" } },
+                    migration_policy = "block",
+                    dry_run = true,
+                    applicable = false,
+                    blocked = { code = "MIGRATIONS_APPLIED", message = "choose leave or down" },
+                    plan = {
+                        dependency = full_plan.dependency,
+                        entries = resolution_modules,
+                        applied_migrations = {
+                            { id = "acme.widget.migrations:001_init", module = "acme/widget", status = "applied" },
+                        },
+                        keep_modules = {},
+                        target_modules = { ["acme/widget"] = true },
+                    },
+                    preview = {
+                        removed = { { name = "acme/widget", version = "1.2.0" } },
+                        kept = { { name = "acme/shared", version = "0.6.0", used_by = { "kickside/core" } } },
+                        warnings = {},
+                    },
+                }
+
+                local deps = {
+                    actor_id = "admin-1",
+                    planner = {
+                        plan_install = function(a)
+                            if a.dependencies then
+                                return {
+                                    plans = { full_plan },
+                                    applicable = false,
+                                    native_plan = full_plan.native_plan,
+                                    planned_migrations = full_plan.planned_migrations,
+                                    install_payload = { dependencies = { full_plan.install_payload }, migration_policy = "up" },
+                                }, nil
+                            end
+                            return full_plan, nil
+                        end,
+                    },
+                    hub_service = {
+                        install = function(a)
+                            if a.dry_run == true then return full_dry_run, nil end
+                            return full_apply, nil
+                        end,
+                        uninstall = function() return full_uninstall_dry, nil end,
+                    },
+                }
+
+                local raw_plan_bytes = #json.encode(full_plan)
+                test.is_true(raw_plan_bytes > 100000, "fixture full plan exceeds 100 KB (" .. tostring(raw_plan_bytes) .. ")")
+
+                local plan_out, plan_err = hub_dependencies_tool._handle({ action = "plan", component = "acme/widget" }, deps)
+                test.is_nil(plan_err)
+                local plan_bytes = #json.encode(plan_out)
+                test.is_true(plan_bytes < 8192, "compact plan fits under 8 KB, got " .. tostring(plan_bytes))
+                test.eq(plan_out.applicable, false)
+                test.eq(plan_out.plan_digest, "sha256:plan-digest-1")
+                test.is_nil(plan_out.native_plan)
+                test.is_nil(plan_out.graph)
+                test.is_nil(plan_out.requirements)
+                test.is_nil(plan_out.install_payload)
+                test.is_nil(plan_out.parameter_values)
+                test.eq(plan_out.module_count, #graph)
+                test.eq(plan_out.modules[1].module, "acme/widget")
+                test.is_nil(plan_out.modules[1].old_version)
+                test.eq(plan_out.modules[1].new_version, "1.2.0")
+                test.eq(plan_out.modules[1].action, "install")
+                test.eq(plan_out.modules[2].module, "acme/shared")
+                test.eq(plan_out.modules[2].old_version, "0.5.0")
+                test.eq(plan_out.modules[2].new_version, "0.6.0")
+                test.eq(plan_out.modules[2].action, "update")
+                test.eq(#plan_out.missing_requirements, 1)
+                test.eq(plan_out.missing_requirements[1].name, "acme.widget:api_router")
+                test.eq(plan_out.missing_requirements[1].description, "HTTP router for widget endpoints")
+                test.eq(plan_out.missing_requirements[1].expected_kind, "http.router")
+                test.eq(#plan_out.missing_requirements[1].suggestions, 10)
+                test.eq(plan_out.missing_requirements[1].suggestions_total, 25)
+                test.eq(plan_out.missing_requirements[1].suggestions_truncated, true)
+                test.eq(plan_out.migration_policy, "up")
+                test.eq(#plan_out.migrations, 1)
+                test.eq(plan_out.migrations[1].id, "acme.widget.migrations:001_init")
+
+                local detail_plan = {
+                    dependency = full_plan.dependency,
+                    native_plan = { digest = "sha256:detail-digest", resolution = { modules = {} } },
+                    graph = { graph[1] },
+                    module_count = 1,
+                    applicable = false,
+                    native_resolution_error = {
+                        kind = "Invalid",
+                        message = "unresolved dependency",
+                        details = { count = 1, errors = { { message = "missing binding" } } },
+                    },
+                    requirements = {
+                        {
+                            parameter_name = "acme.widget:bad",
+                            module = "acme/widget",
+                            expected_type = "boolean",
+                            required = false,
+                            invalid = true,
+                            invalid_reason = "value must be a boolean",
+                            value = "not-bool",
+                            value_source = "provided_invalid",
+                            default = true,
+                            suggestions = {
+                                { value = true },
+                                { value = "true" },
+                                { value = { host = "a" } },
+                                { value = { host = "b" } },
+                            },
+                        },
+                        {
+                            parameter_name = "acme.widget:ambiguous",
+                            module = "acme/widget",
+                            expected_kind = "http.router",
+                            required = true,
+                            value = "",
+                            value_source = "conflict",
+                            missing = true,
+                            suggestions = { { value = "app:a" }, { value = "app:b" } },
+                        },
+                    },
+                }
+                local detail_deps = {
+                    actor_id = "admin-1",
+                    planner = {
+                        plan_install = function(a)
+                            if a.dependencies then
+                                return {
+                                    plans = { detail_plan, detail_plan },
+                                    native_plan = detail_plan.native_plan,
+                                    applicable = false,
+                                }, nil
+                            end
+                            return detail_plan, nil
+                        end,
+                    },
+                    hub_service = {
+                        install = function(a)
+                            if a.dry_run then
+                                return {
+                                    dependencies = { full_plan.dependency, full_plan.dependency },
+                                    plans = { detail_plan, detail_plan },
+                                    native_plan = detail_plan.native_plan,
+                                    applicable = false,
+                                    dry_run = true,
+                                }, nil
+                            end
+                            return {
+                                dependency = full_plan.dependency,
+                                plan = full_plan,
+                                operation_id = "op-2",
+                                baseline_version = 10,
+                                apply = { version = 11 },
+                                migrations = {
+                                    operation = "up",
+                                    count = 1,
+                                    entry_ids = { "acme.widget.migrations:001_init" },
+                                    result = { applied = 1, skipped = 0 },
+                                },
+                                bootloaders = {
+                                    modules = { "acme/widget" },
+                                    entry_ids = { "acme.widget:boot" },
+                                    count = 1,
+                                },
+                            }, nil
+                        end,
+                        uninstall = function()
+                            return {
+                                dependency = full_plan.dependency,
+                                migration_policy = "down",
+                                baseline_version = 11,
+                                apply = { version = 12 },
+                                plan = {
+                                    applied_migrations = {
+                                        {
+                                            id = "acme.widget.migrations:001_init",
+                                            module = "acme/widget",
+                                            status = "applied",
+                                            target_db = "app:db",
+                                            timestamp = "2026-12-01T00:00:00Z",
+                                        },
+                                    },
+                                },
+                            }, nil
+                        end,
+                    },
+                }
+
+                local detail_out = hub_dependencies_tool._handle({ action = "plan", component = "acme/widget" }, detail_deps)
+                test.eq(detail_out.native_resolution_error.details.count, 1)
+                test.eq(#detail_out.missing_requirements, 2)
+                test.eq(detail_out.missing_requirements[1].value_source, "provided_invalid")
+                test.eq(detail_out.missing_requirements[1].value, "not-bool")
+                test.eq(detail_out.missing_requirements[1].default, true)
+                test.eq(detail_out.missing_requirements[1].required, false)
+                test.eq(#detail_out.missing_requirements[1].suggestions, 4)
+                test.is_nil(detail_out.missing_requirements[1].suggestions_truncated)
+                test.eq(detail_out.missing_requirements[2].value_source, "conflict")
+
+                local detail_batch = hub_dependencies_tool._handle({
+                    action = "plan", dependencies = { { component = "acme/widget" }, { component = "acme/widget" } },
+                }, detail_deps)
+                test.eq(detail_batch.requirement_count, 2)
+
+                local batch_dry = hub_dependencies_tool._handle({
+                    action = "install", dependencies = { { component = "acme/widget" }, { component = "acme/widget" } }, dry_run = true,
+                }, detail_deps)
+                test.eq(batch_dry.applicable, false)
+                test.eq(batch_dry.plan_digest, "sha256:detail-digest")
+
+                local live_apply = hub_dependencies_tool._handle({
+                    action = "install", component = "acme/widget", dry_run = false,
+                }, detail_deps)
+                test.eq(live_apply.plan_digest, "sha256:plan-digest-1")
+                test.eq(live_apply.baseline_version, 10)
+                test.eq(live_apply.applied_version, 11)
+                test.eq(live_apply.migrations.result.applied, 1)
+                test.eq(live_apply.bootloaders.count, 1)
+
+                local live_uninstall = hub_dependencies_tool._handle({
+                    action = "uninstall", component = "acme/widget", migration_policy = "down",
+                }, detail_deps)
+                test.eq(live_uninstall.baseline_version, 11)
+                test.eq(live_uninstall.applied_version, 12)
+                test.eq(live_uninstall.migrations[1].target_db, "app:db")
+                test.eq(live_uninstall.migrations[1].timestamp, "2026-12-01T00:00:00Z")
+
+                local batch_out, batch_err = hub_dependencies_tool._handle({
+                    action = "plan", dependencies = { { component = "acme/widget" } },
+                }, deps)
+                test.is_nil(batch_err)
+                test.is_true(#json.encode(batch_out) < 8192)
+                test.is_nil(batch_out.plans)
+                test.is_nil(batch_out.native_plan)
+                test.eq(#batch_out.dependencies, 1)
+                test.eq(#batch_out.missing_requirements, 1)
+                test.eq(#batch_out.migrations, 1)
+
+                local dry_out, dry_err = hub_dependencies_tool._handle({
+                    action = "install", component = "acme/widget", dry_run = true,
+                }, deps)
+                test.is_nil(dry_err)
+                local dry_bytes = #json.encode(dry_out)
+                test.is_true(dry_bytes < 8192, "compact dry_run fits under 8 KB, got " .. tostring(dry_bytes))
+                test.is_true(dry_out.dry_run)
+                test.eq(dry_out.applicable, false)
+                test.is_nil(dry_out.plan)
+                test.is_nil(dry_out.patches)
+                test.eq(#dry_out.execution, 4)
+                test.eq(#dry_out.migrations, 1)
+
+                local apply_out, apply_err = hub_dependencies_tool._handle({
+                    action = "install", component = "acme/widget", dry_run = false,
+                }, deps)
+                test.is_nil(apply_err)
+                test.is_true(#json.encode(apply_out) < 8192)
+                test.is_nil(apply_out.plan)
+                test.is_nil(apply_out.patches)
+                test.eq(apply_out.operation_id, "op-1")
+                test.eq(apply_out.migrations.count, 1)
+
+                local uninstall_out, uninstall_err = hub_dependencies_tool._handle({
+                    action = "uninstall", component = "acme/widget", migration_policy = "block", dry_run = true,
+                }, deps)
+                test.is_nil(uninstall_err)
+                test.is_true(#json.encode(uninstall_out) < 4096)
+                test.is_true(uninstall_out.dry_run)
+                test.eq(uninstall_out.applicable, false)
+                test.eq(uninstall_out.blocked.code, "MIGRATIONS_APPLIED")
+                test.is_nil(uninstall_out.plan)
+                test.is_nil(uninstall_out.patches)
+                test.eq(#uninstall_out.modules.removed, 1)
+                test.eq(#uninstall_out.migrations, 1)
+            end)
+
             it("routes migration list and up/down runs through canonical services", function()
                 local calls = {}
                 local fake_service = {
