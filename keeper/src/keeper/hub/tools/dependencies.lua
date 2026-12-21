@@ -3,6 +3,7 @@ local security = require("security")
 local audit = require("audit")
 local hub_service = require("hub_service")
 local helpers = require("helpers")
+local install_request = require("install_request")
 local planner = require("planner")
 local requirement_fill = require("requirement_fill")
 
@@ -24,6 +25,7 @@ function M._handle(input: unknown?, deps: HandleDeps?)
     local args_input = input :: any
     local action = args_input.action or "list"
     local svc = (deps.hub_service or hub_service) :: any
+    local changes = (deps.hub_service or install_request) :: any
     local plan = (deps.planner or planner) :: any
     local args = helpers.copy_args(args_input)
 
@@ -37,12 +39,12 @@ function M._handle(input: unknown?, deps: HandleDeps?)
         if not deps.actor_id or deps.actor_id == "" then
             return nil, "actor_id is required"
         end
-        return svc.install(args, { actor_id = deps.actor_id })
+        return changes.install(args, { actor_id = deps.actor_id })
     elseif action == "uninstall" then
         if not deps.actor_id or deps.actor_id == "" then
             return nil, "actor_id is required"
         end
-        return svc.uninstall(args, { actor_id = deps.actor_id })
+        return changes.uninstall(args, { actor_id = deps.actor_id })
     end
 
     return nil, "unknown Hub dependency action: " .. tostring(action)

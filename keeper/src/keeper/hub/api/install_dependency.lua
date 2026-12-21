@@ -10,7 +10,7 @@ local function handler()
     local actor = api_http.require_admin_actor(res)
     if not actor then return end
 
-    install_request.respond(res, req:body(), { actor_id = actor:id() })
+    install_request.respond(res, "install", req:body(), { actor_id = actor:id() })
 end
 
 return { handler = handler }
