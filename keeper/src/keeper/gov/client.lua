@@ -58,7 +58,7 @@ end
 
 local function handle_response(response, operation_name)
     if response.success then
-        log:info(operation_name .. " completed successfully", {
+        log:debug(operation_name .. " completed successfully", {
             version       = response.version,
             has_details   = response.details ~= nil,
             has_changeset = response.changeset ~= nil,
@@ -201,7 +201,7 @@ local function dispatch(spec: DispatchSpec)
     if not ok then return nil, err end
 
     local message = build_message(spec.operation, spec.extra)
-    log:info(spec.log_prefix, { user_id = message.user_id })
+    log:debug(spec.log_prefix, { user_id = message.user_id })
 
     local response, send_err = send_and_wait(message, spec.timeout)
     if not response then return nil, send_err end
