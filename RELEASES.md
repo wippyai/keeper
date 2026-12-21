@@ -1,5 +1,10 @@
 # Release Notes
 
+## keeper/keeper 0.5.135
+
+Registry entry pages and limited lists have a fixed order (ascending entry id),
+so paging through entries shows each one exactly once.
+
 ## keeper/keeper 0.5.134
 
 When planned imports do not resolve, the Hub refusal names the module, the
