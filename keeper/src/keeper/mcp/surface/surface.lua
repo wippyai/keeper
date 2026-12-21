@@ -106,7 +106,7 @@ M.META_TOOLS = {
     },
     {
         name = "list_tools",
-        description = "Enumerate registry tools (meta.type=tool) this session is allowed to call, optionally filtered by namespace or tag. Returns id, name, description, tags, and input_schema so the caller can dispatch via call_tool without waiting for the client's MCP tool cache to refresh.",
+        description = "Enumerate registry tools (meta.type=tool) this session is allowed to call, ordered by ascending id, optionally filtered by namespace or tag. Returns id, name, description, tags, and input_schema so the caller can dispatch via call_tool without waiting for the client's MCP tool cache to refresh.",
         inputSchema = {
             type = "object",
             properties = {

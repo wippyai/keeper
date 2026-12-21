@@ -543,6 +543,16 @@ function methods:all()
             table.insert(unique_results, entry)
         end
 
+        table.sort(unique_results, function(a, b)
+            return tostring(a.id or "") < tostring(b.id or "")
+        end)
+
+        if self._limit and #unique_results > self._limit then
+            local trimmed = {}
+            for i = 1, self._limit do trimmed[i] = unique_results[i] end
+            unique_results = trimmed
+        end
+
         if self._include_chunks or self._include_attributes then
             local by_branch = {}
             for _, entry in ipairs(unique_results) do
@@ -621,6 +631,22 @@ function methods:all()
             if type(metadata) == "string" then metadata_json = metadata end
             edge.metadata = parse_json_metadata(metadata_json)
             table.insert(results, edge)
+        end
+
+        table.sort(results, function(a, b)
+            if a.source_id ~= b.source_id then
+                return tostring(a.source_id or "") < tostring(b.source_id or "")
+            end
+            if a.target_id ~= b.target_id then
+                return tostring(a.target_id or "") < tostring(b.target_id or "")
+            end
+            return tostring(a.edge_type or "") < tostring(b.edge_type or "")
+        end)
+
+        if self._limit and #results > self._limit then
+            local trimmed = {}
+            for i = 1, self._limit do trimmed[i] = results[i] end
+            results = trimmed
         end
 
         db:release()

@@ -3248,6 +3248,43 @@ local function define_tests()
                 test.not_nil(result.tools[1].name)
             end)
 
+            it("list_tools selects the first limit tools in ascending id order", function()
+                local session = new_session({ access_mode = "any" })
+                local full, err1 = mcp_meta.list_tools({ include_schema = false, limit = 500 }, session)
+                test.is_nil(err1)
+                test.is_true(#full.tools > 3, "expected more than 3 tools in test registry")
+
+                local capped, err2 = mcp_meta.list_tools({ include_schema = false, limit = 3 }, session)
+                test.is_nil(err2)
+                test.eq(#capped.tools, 3)
+                for i = 1, 3 do
+                    test.eq(capped.tools[i].id, full.tools[i].id)
+                end
+
+                -- Changing source order between calls returns the same ascending prefix
+                -- without mutating the backing table from registry.find.
+                local raw = registry.find({ ["meta.type"] = "tool" }) or {}
+                local sorted_raw = {}
+                for _, e in ipairs(raw) do table.insert(sorted_raw, e) end
+                table.sort(sorted_raw, function(a, b) return tostring(a.id) < tostring(b.id) end)
+                local reversed = {}
+                for i = #sorted_raw, 1, -1 do table.insert(reversed, sorted_raw[i]) end
+                local first_reversed_id = reversed[1].id
+
+                mcp_meta._registry = {
+                    find = function() return reversed end,
+                }
+                local ok, rev_res, rev_err = pcall(mcp_meta.list_tools, { include_schema = false, limit = 3 }, session)
+                mcp_meta._registry = nil
+                if not ok then error(rev_res) end
+                test.is_nil(rev_err)
+                test.eq(#rev_res.tools, 3)
+                for i = 1, 3 do
+                    test.eq(rev_res.tools[i].id, full.tools[i].id)
+                end
+                test.eq(reversed[1].id, first_reversed_id)
+            end)
+
             it("list_tools respects tool_filter (namespaces)", function()
                 local session = new_session({
                     access_mode = "tools_only",

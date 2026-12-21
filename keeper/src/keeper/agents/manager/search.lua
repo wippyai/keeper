@@ -104,7 +104,10 @@ local function handler(params)
 
     table.sort(results, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
-        return (a.title ~= "" and a.title or a.id) < (b.title ~= "" and b.title or b.id)
+        local at = a.title ~= "" and a.title or a.id
+        local bt = b.title ~= "" and b.title or b.id
+        if at ~= bt then return at < bt end
+        return tostring(a.id or "") < tostring(b.id or "")
     end)
 
     local trimmed = {}

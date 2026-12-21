@@ -1,3 +1,5 @@
+-- GET /keeper/registry/entries: lists matching registry entries ordered by
+-- ascending id with offset/limit pagination.
 local http = require("http")
 
 local registry_ops = require("registry_ops")

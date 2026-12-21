@@ -1,3 +1,5 @@
+-- GET /keeper/state/search: full-text search across state entries, ordered by
+-- ascending id and capped to limit.
 local http = require("http")
 local state_reader = require("state_reader")
 local security = require("security")

@@ -34,7 +34,7 @@ entries:
   - name: list_entries
     kind: function.lua
     meta:
-      comment: Lists registry entries with optional namespace filter
+      comment: Lists registry entries ordered by ascending id, with optional filters and offset/limit pagination
       depends_on:
         - app:api
     source: file://list_entries.lua
@@ -50,7 +50,7 @@ entries:
   - name: list_entries.endpoint
     kind: http.endpoint
     meta:
-      comment: Endpoint that lists registry entries with optional namespace filter
+      comment: Endpoint that lists registry entries ordered by ascending id, with optional filters and offset/limit pagination
       depends_on:
         - app:api
       router: app:api

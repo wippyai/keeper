@@ -57,6 +57,17 @@ local function define_tests()
                 test.is_true(#results <= 2)
             end)
 
+            it("returns entries in ascending id order", function()
+                local results, err = state_reader.for_branch("main"):limit(20):all()
+                test.is_nil(err)
+                test.is_true(#results > 1, "expected multiple entries in test state db")
+                for i = 2, #results do
+                    test.is_true(results[i - 1].id < results[i].id,
+                        "entries out of ascending id order: " .. tostring(results[i - 1].id)
+                            .. " >= " .. tostring(results[i].id))
+                end
+            end)
+
             it("with_namespaces filters correctly", function()
                 local reader = state_reader.for_branch("main")
                 local filtered = reader:with_namespaces("keeper.mcp")
@@ -207,6 +218,20 @@ local function define_tests()
                 test.is_nil(err)
                 test.not_nil(results)
                 test.is_true(#results <= 3)
+            end)
+
+            it("returns edges in ascending source, target, edge_type order", function()
+                local results, err = state_reader.for_edges("main"):limit(20):all()
+                test.is_nil(err)
+                test.is_true(#results > 1, "expected multiple edges in test state db")
+                for i = 2, #results do
+                    local prev, curr = results[i - 1], results[i]
+                    local ordered = prev.source_id < curr.source_id
+                        or (prev.source_id == curr.source_id and prev.target_id < curr.target_id)
+                        or (prev.source_id == curr.source_id and prev.target_id == curr.target_id and prev.edge_type <= curr.edge_type)
+                    test.is_true(ordered,
+                        "edges out of order: " .. tostring(prev.source_id) .. "->" .. tostring(prev.target_id))
+                end
             end)
 
             it("chaining methods returns new reader instances", function()

@@ -222,6 +222,168 @@ local function define_tests()
                 test.is_true(registry_ops.entry_matches_query(entry, nil))
             end)
         end)
+
+        describe("list_entries", function()
+            local function with_registry(stub, fn)
+                registry_ops._registry = stub
+                local ok, res = pcall(fn)
+                registry_ops._registry = nil
+                if not ok then error(res) end
+                return res
+            end
+
+            it("returns live registry pages in ascending id order", function()
+                local first, err1 = registry_ops.list_entries({ limit = 25, offset = 0 })
+                test.is_nil(err1)
+                test.is_true(first.total > 25, "expected more than 25 entries in test registry")
+                test.eq(#first.entries, 25)
+                for i = 2, #first.entries do
+                    test.is_true(first.entries[i - 1].id < first.entries[i].id,
+                        "entries out of ascending id order: " .. tostring(first.entries[i - 1].id)
+                            .. " >= " .. tostring(first.entries[i].id))
+                end
+
+                local second, err2 = registry_ops.list_entries({ limit = 25, offset = 25 })
+                test.is_nil(err2)
+                test.is_true(#second.entries > 0)
+                test.is_true(first.entries[#first.entries].id < second.entries[1].id,
+                    "page boundary out of ascending id order")
+            end)
+
+            it("covers every entry once in ascending id order when registry.find order changes between pages", function()
+                local e1 = { id = "app.deps:alpha", kind = "ns.dependency", meta = {} }
+                local e2 = { id = "app.deps:beta", kind = "ns.dependency", meta = {} }
+                local e3 = { id = "app.deps:gamma", kind = "ns.dependency", meta = {} }
+                local e4 = { id = "app.deps:delta", kind = "ns.dependency", meta = {} }
+                local e5 = { id = "app.deps:epsilon", kind = "ns.dependency", meta = {} }
+
+                local orders = {
+                    { e3, e1, e5, e2, e4 },
+                    { e5, e4, e3, e2, e1 },
+                    { e2, e5, e1, e4, e3 },
+                }
+                local calls = 0
+
+                with_registry({
+                    find = function()
+                        calls = calls + 1
+                        return orders[calls]
+                    end,
+                }, function()
+                    local seen = {}
+                    local offset = 0
+                    local has_more = true
+                    while has_more do
+                        local page, err = registry_ops.list_entries({
+                            kind = "ns.dependency",
+                            limit = 2,
+                            offset = offset,
+                        })
+                        test.is_nil(err)
+                        test.eq(page.total, 5)
+                        for _, item in ipairs(page.entries) do
+                            table.insert(seen, item.id)
+                        end
+                        has_more = page.has_more
+                        offset = offset + page.limit
+                    end
+
+                    test.eq(calls, 3)
+                    test.eq(#seen, 5)
+                    test.eq(seen[1], "app.deps:alpha")
+                    test.eq(seen[2], "app.deps:beta")
+                    test.eq(seen[3], "app.deps:delta")
+                    test.eq(seen[4], "app.deps:epsilon")
+                    test.eq(seen[5], "app.deps:gamma")
+                end)
+            end)
+
+            it("covers every entry once in ascending id order when snapshot:entries order changes and never mutates shared slices", function()
+                local e1 = { id = "ns:a", kind = "function.lua", meta = { title = "match" } }
+                local e2 = { id = "ns:b", kind = "function.lua", meta = { title = "other" } }
+                local e3 = { id = "ns:c", kind = "function.lua", meta = { title = "match" } }
+                local e4 = { id = "ns:d", kind = "function.lua", meta = { title = "match" } }
+                local e5 = { id = "ns:e", kind = "function.lua", meta = { title = "match" } }
+
+                local shared_orders = {
+                    { e5, e3, e1, e4, e2 },
+                    { e4, e2, e5, e1, e3 },
+                    { e2, e1, e4, e3, e5 },
+                }
+                local calls = 0
+
+                with_registry({
+                    snapshot = function()
+                        calls = calls + 1
+                        local backing = shared_orders[calls]
+                        return {
+                            entries = function() return backing end,
+                        }
+                    end,
+                }, function()
+                    local seen = {}
+                    local offset = 0
+                    local has_more = true
+                    while has_more do
+                        local page, err = registry_ops.list_entries({ limit = 2, offset = offset })
+                        test.is_nil(err)
+                        test.eq(page.total, 5)
+                        for _, item in ipairs(page.entries) do
+                            table.insert(seen, item.id)
+                        end
+                        has_more = page.has_more
+                        offset = offset + page.limit
+                    end
+
+                    test.eq(calls, 3)
+                    test.eq(#seen, 5)
+                    test.eq(seen[1], "ns:a")
+                    test.eq(seen[2], "ns:b")
+                    test.eq(seen[3], "ns:c")
+                    test.eq(seen[4], "ns:d")
+                    test.eq(seen[5], "ns:e")
+
+                    -- Shared backing tables remain in their original order.
+                    test.eq(shared_orders[1][1].id, "ns:e")
+                    test.eq(shared_orders[1][2].id, "ns:c")
+                    test.eq(shared_orders[2][1].id, "ns:d")
+                    test.eq(shared_orders[3][1].id, "ns:b")
+                end)
+
+                -- Query filtering also computes total and pages in ascending id order.
+                calls = 0
+                with_registry({
+                    snapshot = function()
+                        calls = calls + 1
+                        local backing = shared_orders[calls]
+                        return {
+                            entries = function() return backing end,
+                        }
+                    end,
+                }, function()
+                    local seen = {}
+                    local offset = 0
+                    local has_more = true
+                    while has_more do
+                        local page, err = registry_ops.list_entries({ query = "match", limit = 2, offset = offset })
+                        test.is_nil(err)
+                        test.eq(page.total, 4)
+                        for _, item in ipairs(page.entries) do
+                            table.insert(seen, item.id)
+                        end
+                        has_more = page.has_more
+                        offset = offset + page.limit
+                    end
+
+                    test.eq(calls, 2)
+                    test.eq(#seen, 4)
+                    test.eq(seen[1], "ns:a")
+                    test.eq(seen[2], "ns:c")
+                    test.eq(seen[3], "ns:d")
+                    test.eq(seen[4], "ns:e")
+                end)
+            end)
+        end)
     end)
 end
 
