@@ -46,6 +46,7 @@ local function init_state()
         pending_operations = {},
         queue = {},
         draining = false,
+        upgrade_pending = false,
         last_operation_type = nil,
         last_download_version = nil
     }
@@ -208,8 +209,9 @@ local function dispatch_operation(state, payload, from, spec)
 end
 
 start_next = function(state)
-    while not state.operation_in_progress and not state.draining and #state.queue > 0 do
-        local entry = table.remove(state.queue, 1)
+    while not state.operation_in_progress and not state.draining and not state.upgrade_pending and state.queue and #state.queue > 0 do
+        local queue = state.queue
+        local entry = table.remove(queue, 1)
         local deadline = tonumber(entry.payload.deadline)
         if deadline and deadline <= time.now():unix() then
             reject_busy(state, entry.payload, entry.from)
@@ -217,6 +219,16 @@ start_next = function(state)
             start_operation(state, entry.payload, entry.from, entry.spec)
         end
     end
+end
+
+local function handover_queue(state)
+    local waiting = state.queue
+    state.queue = {}
+    local queued = {}
+    for _, entry in ipairs(waiting) do
+        queued[#queued + 1] = { from = entry.from, payload = entry.payload }
+    end
+    return queued
 end
 
 local function reject_queued(state)
@@ -276,6 +288,36 @@ local function handle_apply_version(state, payload, from)
     })
 end
 
+local function handle_command(state, payload, topic, from)
+    local req_log = log:with({
+        operation = payload.operation,
+        request_id = payload.id,
+        user_id = payload.user_id,
+        from = from
+    })
+
+    req_log:debug("Received command")
+
+    if payload.operation == consts.OPERATIONS.APPLY_CHANGES then
+        handle_apply_changes(state, payload, from)
+    elseif payload.operation == consts.OPERATIONS.APPLY_VERSION then
+        handle_apply_version(state, payload, from)
+    elseif payload.operation == consts.OPERATIONS.DOWNLOAD then
+        handle_download(state, payload, from)
+    elseif payload.operation == consts.OPERATIONS.UPLOAD then
+        handle_upload(state, payload, from)
+    elseif payload.operation == consts.OPERATIONS.GET_STATE then
+        handle_get_state(state, payload, from)
+    else
+        req_log:warn("Unknown command operation")
+        process.send(from, response_topic(payload), {
+            success = false,
+            error = consts.ERRORS.UNKNOWN_OPERATION .. ": " .. tostring(payload.operation),
+            request_id = payload.id
+        })
+    end
+end
+
 local handlers = {
     __init = function(state)
         log:info("Initializing Registry Governance Service")
@@ -299,35 +341,7 @@ local handlers = {
         })
     end,
 
-    [consts.TOPICS.COMMANDS] = function(state, payload, topic, from)
-        local req_log = log:with({
-            operation = payload.operation,
-            request_id = payload.id,
-            user_id = payload.user_id,
-            from = from
-        })
-
-        req_log:debug("Received command")
-
-        if payload.operation == consts.OPERATIONS.APPLY_CHANGES then
-            handle_apply_changes(state, payload, from)
-        elseif payload.operation == consts.OPERATIONS.APPLY_VERSION then
-            handle_apply_version(state, payload, from)
-        elseif payload.operation == consts.OPERATIONS.DOWNLOAD then
-            handle_download(state, payload, from)
-        elseif payload.operation == consts.OPERATIONS.UPLOAD then
-            handle_upload(state, payload, from)
-        elseif payload.operation == consts.OPERATIONS.GET_STATE then
-            handle_get_state(state, payload, from)
-        else
-            req_log:warn("Unknown command operation")
-            process.send(from, response_topic(payload), {
-                success = false,
-                error = consts.ERRORS.UNKNOWN_OPERATION .. ": " .. tostring(payload.operation),
-                request_id = payload.id
-            })
-        end
-    end,
+    [consts.TOPICS.COMMANDS] = handle_command,
 
     __on_event = function(state, event)
         if event.kind == process.event.EXIT then
@@ -496,14 +510,34 @@ local handlers = {
 
 }
 
-local function run_loop()
+local function replay_handover(state, handover)
+    if type(handover) ~= "table" or type(handover.queue) ~= "table" then return end
+    for _, entry in ipairs(handover.queue) do
+        if type(entry) == "table" and type(entry.payload) == "table" and entry.from ~= nil then
+            local deadline = tonumber(entry.payload.deadline)
+            if deadline and deadline <= time.now():unix() then
+                reject_busy(state, entry.payload, entry.from)
+            else
+                handle_command(state, entry.payload, consts.TOPICS.COMMANDS, entry.from)
+            end
+        end
+    end
+end
+
+local function run_loop(handover)
     log:info("Starting Registry Governance Service")
+    local opted, opt_err = process.set_options({ upgradable = true })
+    if opt_err or not opted then
+        log:error("Failed to enable upgradable process option", { error = opt_err })
+        return nil, opt_err or "failed to enable upgradable process option"
+    end
     process.registry.register(PROCESS_NAME)
 
     local state = init_state()
 
     -- Initialize
     handlers.__init(state)
+    replay_handover(state, handover)
 
     local inbox = process.inbox()
     local events = process.events()
@@ -543,20 +577,37 @@ local function run_loop()
                         })
                     end
                 end
+            elseif event.kind == process.event.OUTDATED then
+                if not state.upgrade_pending then
+                    state.upgrade_pending = true
+                    if next(state.pending_operations) then
+                        log:info("Code update received; draining active governance operation before upgrade", {
+                            pending_operations = 1,
+                        })
+                    end
+                end
             end
             handlers.__on_event(state, event)
         end
 
-        -- A dependency update can replace this coordinator while one of its
-        -- monitored workers is still applying the same registry transition.
-        -- Keep the response owner alive until that worker exits so its caller
-        -- receives the single normal completion response.
+        -- Keep the response owner alive until its monitored worker exits so
+        -- the caller receives the single normal completion response.
         if state.draining and not next(state.pending_operations) then
             log:info("Received cancellation request, shutting down...")
             log:info("Registry governance shutting down", {
                 last_version = state.current_version
             })
             break
+        elseif state.upgrade_pending and not next(state.pending_operations) then
+            local queued = handover_queue(state)
+            log:info("Upgrading registry governance coordinator", {
+                last_version = state.current_version,
+                queued = #queued,
+            })
+            if #queued > 0 then
+                return process.upgrade(nil, { queue = queued })
+            end
+            return process.upgrade()
         end
     end
 
@@ -580,16 +631,16 @@ local function run_with(overrides)
     channel = overrides.channel or channel
     process = overrides.process or process
 
-    local ok, result = pcall(run_loop)
+    local ok, result, err = pcall(run_loop, overrides.handover)
     registry = saved.registry
     time = saved.time
     channel = saved.channel
     process = saved.process
     if not ok then error(result) end
-    return result
+    return result, err
 end
 
 return {
-    run = function() return run_loop() end,
+    run = function(handover) return run_loop(handover) end,
     _run_with = run_with,
 }
