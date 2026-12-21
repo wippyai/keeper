@@ -1,4 +1,5 @@
 local registry = require("registry")
+local json = require("json")
 local materialize = require("materialize")
 local funcs = require("funcs")
 local sql = require("sql")
@@ -975,6 +976,40 @@ local function expected_resolution_for(confirmed, native_plan)
     return confirmed or planned, nil
 end
 
+local function format_option_value(value)
+    if type(value) ~= "table" then return tostring(value) end
+    local encoded, encode_err = json.encode(value)
+    if encoded and not encode_err then return encoded end
+    return tostring(value)
+end
+
+local function format_missing_requirement(requirement)
+    local id = requirement.parameter_name or requirement.full_id
+    local expected = requirement.expected_kind or requirement.expected_type or "literal"
+    local parts = { tostring(expected) }
+    if requirement.invalid == true and type(requirement.invalid_reason) == "string" and requirement.invalid_reason ~= "" then
+        table.insert(parts, requirement.invalid_reason)
+    elseif requirement.value_source == "conflict" then
+        table.insert(parts, "conflicting existing values")
+    end
+    local options = {}
+    local seen = {}
+    for _, suggestion in ipairs(requirement.suggestions or {}) do
+        local value = type(suggestion) == "table" and suggestion.value or suggestion
+        if value ~= nil then
+            local text = format_option_value(value)
+            if text ~= "" and not seen[text] then
+                seen[text] = true
+                table.insert(options, text)
+            end
+        end
+    end
+    if #options > 0 then
+        table.insert(parts, "options: " .. table.concat(options, ", "))
+    end
+    return tostring(id) .. " (" .. table.concat(parts, "; ") .. ")"
+end
+
 function Service:prepare_install(args, reviewed_plan)
     local plan, plan_err = reviewed_plan, nil
     if not plan then plan, plan_err = self:plan_install(args) end
@@ -990,7 +1025,7 @@ function Service:prepare_install(args, reviewed_plan)
         for _, requirement in ipairs(plan.requirements or {}) do
             local id = requirement.parameter_name or requirement.full_id
             if missing_ids[id] then
-                table.insert(missing, tostring(id) .. " (" .. tostring(requirement.expected_kind or "literal") .. ")")
+                table.insert(missing, format_missing_requirement(requirement))
             end
         end
         table.sort(missing)

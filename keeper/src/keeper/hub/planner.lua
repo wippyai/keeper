@@ -324,6 +324,7 @@ local function requirements_from_entries(entries)
                     meta = meta,
                     description = data.description or meta.description or meta.comment,
                     default = data.default,
+                    required = data.required,
                     targets = data.targets or {},
                 })
             end

@@ -59,6 +59,7 @@ entries:
     modules:
       - registry
       - funcs
+      - json
       - sql
       - uuid
       - process
