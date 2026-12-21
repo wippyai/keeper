@@ -69,6 +69,7 @@ entries:
       consts: keeper.gov:consts
       observers: keeper.gov.discovery:observers
       consumer_uses: keeper.hub:consumer_uses
+      plan_guard: keeper.hub:plan_guard
     method: run
 
   # keeper.gov.service:changeset_test

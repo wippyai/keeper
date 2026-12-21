@@ -311,6 +311,172 @@ return { run = run }
             end)
         end)
 
+        describe("plan resolution guard", function()
+            local function current_resolution_modules()
+                local snapshot = assert(registry.snapshot())
+                local state = assert(snapshot:state())
+                local out = {}
+                for _, mod in ipairs((state.resolution and state.resolution.modules) or {}) do
+                    table.insert(out, { module = mod.name, version = mod.version })
+                end
+                table.sort(out, function(a, b) return a.module < b.module end)
+                return out
+            end
+
+            it("refuses before apply with PLAN_OUTDATED when expected_resolution disagrees with the planned resolution", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 1, "test host must report resolved modules")
+                    local target = modules[1]
+                    local available = target.version
+                    target.version = "0.0.1"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:drift", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+
+                    if registry.get("planprobe:drift") then
+                        gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:drift" } } })
+                    end
+
+                    test.is_nil(result)
+                    test.not_nil(apply_err)
+                    test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.CONFLICT))
+                    test.is_true(apply_err:retryable())
+                    local details = apply_err:details()
+                    test.eq(details.code, "PLAN_OUTDATED")
+                    test.eq(details.module, target.module)
+                    test.eq(details.planned_version, "0.0.1")
+                    test.eq(details.available_version, available)
+                    test.eq(apply_err:message(), string.format(
+                        "%s %s was published while this update was being prepared. Nothing was changed. Start the update again.",
+                        target.module, available))
+                    test.eq(registry.current_version():id(), before)
+                    test.is_nil(registry.get("planprobe:drift"))
+                end)
+            end)
+
+            it("names the first differing module and counts the rest when multiple modules changed", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 2, "test host must report at least two resolved modules")
+                    local first, second = modules[1], modules[2]
+                    local first_available, second_available = first.version, second.version
+                    first.version = "0.0.1"
+                    second.version = "0.0.2"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:multi", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+
+                    if registry.get("planprobe:multi") then
+                        gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:multi" } } })
+                    end
+
+                    test.is_nil(result)
+                    test.not_nil(apply_err)
+                    test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.CONFLICT))
+                    test.is_true(apply_err:retryable())
+                    local details = apply_err:details()
+                    test.eq(details.code, "PLAN_OUTDATED")
+                    test.eq(details.module, first.module)
+                    test.eq(details.planned_version, "0.0.1")
+                    test.eq(details.available_version, first_available)
+                    test.eq(details.modules["1"].module, first.module)
+                    test.eq(details.modules["1"].planned_version, "0.0.1")
+                    test.eq(details.modules["1"].available_version, first_available)
+                    test.eq(details.modules["2"].module, second.module)
+                    test.eq(details.modules["2"].planned_version, "0.0.2")
+                    test.eq(details.modules["2"].available_version, second_available)
+                    test.eq(apply_err:message(), string.format(
+                        "%s %s and 1 more module were published while this update was being prepared. Nothing was changed. Start the update again.",
+                        first.module, first_available))
+                    test.eq(registry.current_version():id(), before)
+                end)
+            end)
+
+            it("refuses malformed expected_resolution at the governance border with BAD_REQUEST", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:badopt", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    for _, malformed in ipairs({
+                        { modules = { { name = "wippy/dataflow", version = "0.7.47" } } },
+                        { { name = "wippy/dataflow", version = "0.7.47" } },
+                    }) do
+                        local result, apply_err = gov_client.request_changes(
+                            { { kind = "entry.create", entry = entry } },
+                            { expected_resolution = malformed }
+                        )
+                        if registry.get("planprobe:badopt") then
+                            gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:badopt" } } })
+                        end
+                        test.is_nil(result)
+                        test.not_nil(apply_err)
+                        test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.INVALID))
+                        test.eq(apply_err:details().code, "BAD_REQUEST")
+                        test.eq(registry.current_version():id(), before)
+                        test.is_nil(registry.get("planprobe:badopt"))
+                    end
+                end)
+            end)
+
+            it("applies when expected_resolution matches including build metadata and before_apply extra ops", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local observer = {
+                        id = "planprobe:observer", kind = "function.lua",
+                        meta = { type = "registry.observer", priority = 1, phase = "before_apply",
+                            kinds = { "registry.entry" } },
+                        data = { method = "run", source = [[
+local function run(args)
+    for _, op in ipairs(args.planned or {}) do
+        if op.entry.id == "planprobe:equal" and op.op == "create" then
+            return { ops = { { kind = "entry.create", entry = { id = "planprobe:companion",
+                kind = "registry.entry", meta = {}, data = { from = op.entry.id } } } } }
+        end
+    end
+    return { ops = {} }
+end
+return { run = run }
+]] },
+                    }
+                    local _, obs_err = gov_client.request_changes({ { kind = "entry.create", entry = observer } })
+                    test.is_nil(obs_err)
+
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 1)
+                    modules[1].version = "v" .. modules[1].version .. "+stage.20261221"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:equal", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+                    local after = registry.current_version():id()
+                    local created = registry.get("planprobe:equal")
+                    local companion = registry.get("planprobe:companion")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "planprobe:companion" } },
+                        { kind = "entry.delete", entry = { id = "planprobe:equal" } },
+                        { kind = "entry.delete", entry = { id = "planprobe:observer" } },
+                    })
+
+                    test.is_nil(apply_err, tostring(apply_err))
+                    test.not_nil(result)
+                    test.eq(after, before + 1)
+                    test.not_nil(created)
+                    test.not_nil(companion)
+                end)
+            end)
+        end)
+
         describe("self-replacement beyond default stop timeout", function()
             local function slow_observer_entry()
                 return {

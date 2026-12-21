@@ -156,6 +156,67 @@ local function define_tests()
                 test.eq(#issues, 0)
             end)
         end)
+
+        describe("plan drift refusal during apply", function()
+            it("maps ApplyPlan runtime CONFLICT plan drift to PLAN_OUTDATED without applying", function()
+                test.not_nil(changeset_proc._run_with)
+                gov_consts.set_managed_namespaces({ "app" })
+                local plan_calls, apply_calls = 0, 0
+                local fake_reg = {
+                    snapshot = function()
+                        return {
+                            state = function()
+                                return { entries = {}, resolution = { modules = {} } }, nil
+                            end,
+                            changes = function()
+                                return {
+                                    create = function(self) return self, nil end,
+                                    update = function(self) return self, nil end,
+                                    delete = function(self) return self, nil end,
+                                    plan = function()
+                                        plan_calls = plan_calls + 1
+                                        return {
+                                            digest = "digest-1",
+                                            changes = {},
+                                            resolution = { modules = { { name = "wippy/dataflow", version = "0.7.47" } } },
+                                        }, nil
+                                    end,
+                                    apply = function()
+                                        apply_calls = apply_calls + 1
+                                        return nil, errors.new({
+                                            kind = errors.CONFLICT,
+                                            retryable = true,
+                                            message = "plan inputs changed since it was computed",
+                                            details = { plan_digest = "digest-1", current_digest = "digest-2" },
+                                        })
+                                    end,
+                                }
+                            end,
+                        }, nil
+                    end,
+                }
+                local res = changeset_proc._run_with({ registry = fake_reg }, {
+                    request_id = "req-drift",
+                    user_id = "admin-1",
+                    changeset = {
+                        { kind = gov_consts.REGISTRY_OPERATIONS.CREATE,
+                          entry = { id = "app.x:svc", kind = "registry.entry", data = {} } },
+                    },
+                    options = {
+                        expected_resolution = { { module = "wippy/dataflow", version = "0.7.47" } },
+                    },
+                })
+                gov_consts.set_managed_namespaces({})
+                test.eq(plan_calls, 1)
+                test.eq(apply_calls, 1)
+                test.is_false(res.success)
+                test.eq(res.details.code, "PLAN_OUTDATED")
+                test.eq(res.details.plan_digest, "digest-1")
+                test.eq(res.details.current_digest, "digest-2")
+                test.eq(res.message,
+                    "A newer release was published while this update was being prepared. Nothing was changed. Start the update again.")
+            end)
+        end)
     end)
 end
 

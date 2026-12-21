@@ -21,6 +21,7 @@ local sql = require("sql")
 local store = require("store")
 local gov_consts = require("gov_consts")
 local consumer_uses = require("consumer_uses")
+local plan_guard = require("plan_guard")
 local time = require("time")
 
 local function fake_managed_governance(namespaces)
@@ -8753,6 +8754,389 @@ local function define_tests()
                 test.contains(err_message(install_err), "acme/shared planned 2.0.0, registry holds nothing")
                 test.eq(gov_state.restored_version, 90)
                 test.is_nil(next(migrated))
+            end)
+
+            local function transitive_drift_fixture(opts)
+                opts = opts or {}
+                local consumer, transitive = "acme/consumer", "wippy/dataflow"
+                local function edge(id, owner, component, version, owner_version)
+                    return {
+                        id = id, kind = "ns.dependency", registry = { owner = owner },
+                        provenance = { module = owner, version = owner_version },
+                        data = { component = component, version = version },
+                    }
+                end
+                local hub_versions = {
+                    [consumer] = {
+                        { version = "1.0.0", dependencies = { { org = "wippy", name = "dataflow", version_constraint = ">=0.7.46" } } },
+                        { version = "2.0.0", dependencies = { { org = "wippy", name = "dataflow", version_constraint = ">=0.7.47" } } },
+                    },
+                    [transitive] = {
+                        { version = "0.7.46" },
+                        { version = opts.initial_transitive or "0.7.47" },
+                    },
+                }
+                local function latest_version(component)
+                    local items = hub_versions[component] or {}
+                    return items[#items] and items[#items].version or ""
+                end
+                local function release_of(version)
+                    local release = string.gsub(tostring(version or ""), "^v", "")
+                    return (string.gsub(release, "%+.*$", ""))
+                end
+
+                local consumer_edge = edge("acme.consumer:dataflow", consumer, transitive, ">=0.7.46", "1.0.0")
+                local new_edge = edge("acme.consumer:dataflow", consumer, transitive, ">=0.7.47", "2.0.0")
+                local consumer_root = root_dep("app.deps:consumer", consumer)
+                consumer_root.data.version = ">=1.0.0"
+                local entries = {
+                    consumer_root,
+                    consumer_edge,
+                    {
+                        id = "wippy.dataflow:m046", kind = "function.lua",
+                        meta = { type = "migration", target_db = "app:db", timestamp = "2026-01-01T00:00:00Z" },
+                        provenance = { module = transitive, version = "0.7.46" },
+                        data = { method = "migrate" },
+                    },
+                }
+
+                local state = { version = 90, plan = function()
+                    return {
+                        digest = "plan-" .. latest_version(transitive),
+                        resolution = { modules = {
+                            { name = consumer, version = latest_version(consumer) },
+                            { name = transitive, version = latest_version(transitive) },
+                        } },
+                        changes = { { op = "update", entry = new_edge } },
+                    }, nil
+                end }
+                local gov_state = ({ current_version = 90 }) :: any
+                local gov = applying_governance(gov_state, entries, state, function(current)
+                    local consumer_ver = latest_version(consumer)
+                    local transitive_ver = opts.apply_transitive or latest_version(transitive)
+                    for i, row in ipairs(current) do
+                        if row.id == consumer_edge.id then
+                            current[i] = edge("acme.consumer:dataflow", consumer, transitive, ">=0.7.47", consumer_ver)
+                        end
+                    end
+                    install_modules(current, { [consumer] = consumer_ver, [transitive] = transitive_ver })
+                    local suffix = release_of(transitive_ver) == "0.7.47" and "m047" or "m048"
+                    table.insert(current, {
+                        id = "wippy.dataflow:" .. suffix, kind = "function.lua",
+                        meta = { type = "migration", target_db = "app:db", timestamp = "2026-02-01T00:00:00Z" },
+                        provenance = { module = transitive, version = transitive_ver },
+                        data = { method = "migrate" },
+                    })
+                end)
+
+                local base_publish = gov.publish
+                gov.publish = function(changeset, options)
+                    if opts.on_publish then
+                        local override_res, override_err = opts.on_publish(changeset, options)
+                        if override_res or override_err then return override_res, override_err end
+                    end
+                    local expected = type(options) == "table" and options.expected_resolution or nil
+                    if type(expected) == "table" then
+                        local actual = {
+                            [consumer] = latest_version(consumer),
+                            [transitive] = opts.apply_transitive or latest_version(transitive),
+                        }
+                        for _, row in ipairs(expected) do
+                            local mod = row.module or row.name
+                            local got = actual[mod] or ""
+                            if release_of(row.version) ~= release_of(got) then
+                                gov_state.publish_calls = (gov_state.publish_calls or 0) + 1
+                                gov_state.last_changeset = changeset
+                                gov_state.last_options = options
+                                return nil, errors.new({
+                                    kind = errors.CONFLICT,
+                                    retryable = true,
+                                    message = string.format(
+                                        "%s %s was published while this update was being prepared. Nothing was changed. Start the update again.",
+                                        mod, got),
+                                    details = {
+                                        code = "PLAN_OUTDATED",
+                                        module = mod,
+                                        planned_version = row.version,
+                                        available_version = got,
+                                    },
+                                })
+                            end
+                        end
+                    end
+                    return base_publish(changeset, options)
+                end
+
+                local reg = fake_registry(entries, nil, state)
+                local migrated = {}
+                local plan_calls = 0
+                local svc = hub.new({
+                    registry = reg, governance = gov,
+                    planner = { new = function(deps)
+                        deps = deps or {}
+                        deps.registry = reg
+                        deps.catalog = fake_catalog(hub_versions)
+                        local instance = planner.new(deps)
+                        local orig = instance.plan_install
+                        instance.plan_install = function(self_p, args)
+                            local is_outer = type(args) == "table" and args.dependencies ~= nil
+                            local plan, plan_err = orig(self_p, args)
+                            if is_outer and plan then
+                                plan_calls = plan_calls + 1
+                                if opts.on_plan_done then opts.on_plan_done(plan_calls, hub_versions, plan) end
+                            end
+                            return plan, plan_err
+                        end
+                        return instance
+                    end },
+                    sql = fake_sql({ ["wippy.dataflow:m046"] = true }),
+                    uuid = fake_uuid(), process = fake_process({}),
+                    funcs = { new = function()
+                        return { call = function(_, id, params)
+                            test.eq(id, hub.MIGRATION_HANDLER_FN)
+                            for _, entry_id in ipairs(params.entry_ids) do migrated[entry_id] = true end
+                            return { ok = true }, nil
+                        end }, nil
+                    end },
+                    bootloader_registry = { find = function() return {}, nil end },
+                }) :: any
+                return svc, reg, state, gov_state, migrated, hub_versions, consumer, transitive
+            end
+
+            it("refuses before apply with PLAN_OUTDATED when Hub publishes a newer transitive release between plan and apply, then succeeds on a fresh Update all", function()
+                local svc, reg, state, gov_state, migrated, _, consumer, transitive = transitive_drift_fixture({
+                    on_plan_done = function(call_no, hub_versions)
+                        if call_no == 1 then
+                            table.insert(hub_versions["wippy/dataflow"], { version = "0.7.48" })
+                        end
+                    end,
+                })
+
+                local args = {
+                    dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                    migration_policy = "up",
+                }
+                local out, install_err = svc:install(args, { actor_id = "admin-1" })
+
+                test.is_nil(out)
+                test.not_nil(install_err)
+                test.eq(err_code(install_err), "PLAN_OUTDATED")
+                test.eq(err_kind(install_err), errors.CONFLICT)
+                test.is_true(install_err:retryable())
+                local details = err_details(install_err)
+                test.eq(details.module, transitive)
+                test.eq(details.planned_version, "0.7.47")
+                test.eq(details.available_version, "0.7.48")
+                test.eq(err_message(install_err),
+                    "wippy/dataflow 0.7.48 was published while this update was being prepared. Nothing was changed. Start the update again.")
+                test.eq(state.version, 90)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.is_nil(next(migrated))
+
+                -- A second Update all with a fresh plan installs 0.7.48 and runs its migrations.
+                local second_out, second_err = svc:install(args, { actor_id = "admin-1" })
+                test.is_nil(second_err, tostring(second_err))
+                test.not_nil(second_out)
+                test.eq(state.version, 91)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.eq(ownership.new(reg):version_of(transitive), "0.7.48")
+                test.is_true(migrated["wippy.dataflow:m048"])
+                test.is_nil(migrated["wippy.dataflow:m047"])
+            end)
+
+            it("refuses with PLAN_OUTDATED when Hub publishes a newer transitive release between plan_install and install of its install_payload", function()
+                local svc, reg, state, gov_state, migrated, hub_versions, consumer, transitive = transitive_drift_fixture()
+                local batch_args = {
+                    dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                    migration_policy = "up",
+                }
+                local confirmed, plan_err = svc:plan_install(batch_args)
+                test.is_nil(plan_err, tostring(plan_err))
+                test.not_nil(confirmed.install_payload)
+
+                table.insert(hub_versions[transitive], { version = "0.7.48" })
+
+                local out, install_err = svc:install(confirmed.install_payload, { actor_id = "admin-1" })
+                test.is_nil(out)
+                test.not_nil(install_err)
+                test.eq(err_code(install_err), "PLAN_OUTDATED")
+                test.eq(err_kind(install_err), errors.CONFLICT)
+                test.is_true(install_err:retryable())
+                test.eq(err_details(install_err).module, transitive)
+                test.eq(err_details(install_err).planned_version, "0.7.47")
+                test.eq(err_details(install_err).available_version, "0.7.48")
+                test.eq(err_details(install_err).modules["1"].module, transitive)
+                test.eq(err_details(install_err).modules["1"].planned_version, "0.7.47")
+                test.eq(err_details(install_err).modules["1"].available_version, "0.7.48")
+                test.eq(state.version, 90)
+                test.eq(gov_state.publish_calls or 0, 0)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.is_nil(next(migrated))
+
+                local fresh, fresh_err = svc:plan_install(batch_args)
+                test.is_nil(fresh_err, tostring(fresh_err))
+                local second_out, second_err = svc:install(fresh.install_payload, { actor_id = "admin-1" })
+                test.is_nil(second_err, tostring(second_err))
+                test.not_nil(second_out)
+                test.eq(ownership.new(reg):version_of(transitive), "0.7.48")
+                test.is_true(migrated["wippy.dataflow:m048"])
+            end)
+
+            it("installs when confirmed and governance resolutions match including build metadata", function()
+                local svc, reg, state, gov_state, migrated, _, consumer, transitive = transitive_drift_fixture({
+                    initial_transitive = "0.7.47+stage.20261221",
+                    apply_transitive = "v0.7.47",
+                })
+                local out, install_err = svc:install({
+                    dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                    migration_policy = "up",
+                }, { actor_id = "admin-1" })
+
+                test.is_nil(install_err, tostring(install_err))
+                test.not_nil(out)
+                test.eq(state.version, 91)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.eq(ownership.new(reg):version_of(transitive), "v0.7.47")
+                test.is_true(migrated["wippy.dataflow:m047"])
+            end)
+
+            it("propagates PLAN_OUTDATED from governance ApplyPlan drift without rolling back or reporting migrations failed", function()
+                local drift_message = "A newer release was published while this update was being prepared. Nothing was changed. Start the update again."
+                local svc, _, state, gov_state, migrated, _, consumer = transitive_drift_fixture({
+                    on_publish = function()
+                        return nil, errors.new({
+                            kind = errors.CONFLICT,
+                            retryable = true,
+                            message = drift_message,
+                            details = { code = "PLAN_OUTDATED", plan_digest = "d1", current_digest = "d2" },
+                        })
+                    end,
+                })
+
+                local out, install_err = svc:install({
+                    dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                    migration_policy = "up",
+                }, { actor_id = "admin-1" })
+
+                test.is_nil(out)
+                test.not_nil(install_err)
+                test.eq(err_code(install_err), "PLAN_OUTDATED")
+                test.eq(err_kind(install_err), errors.CONFLICT)
+                test.is_true(install_err:retryable())
+                test.eq(err_message(install_err), drift_message)
+                test.eq(state.version, 90)
+                test.eq(gov_state.restore_calls or 0, 0)
+                test.is_nil(next(migrated))
+            end)
+
+            describe("plan_guard strict forms", function()
+                it("refuses malformed runtime resolutions in from_resolution", function()
+                    local bad = {
+                        nil,
+                        "1.0.0",
+                        {},
+                        { modules = "bad" },
+                        { modules = { a = "1.0.0" } },
+                        { modules = { "wippy/dataflow" } },
+                        { modules = { { module = "wippy/dataflow", version = "0.7.47" } } },
+                        { modules = { { name = "", version = "0.7.47" } } },
+                        { modules = { { name = "wippy/dataflow", version = "" } } },
+                        { modules = {
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                        } },
+                        { modules = {
+                            { name = "wippy/dataflow", version = "0.7.47" },
+                            { name = "wippy/dataflow", version = "0.7.48" },
+                        } },
+                    }
+                    for i = 1, 11 do
+                        local list, res_err = plan_guard.from_resolution(bad[i])
+                        test.is_nil(list)
+                        test.not_nil(res_err)
+                        test.eq(err_kind(res_err), errors.INTERNAL)
+                    end
+                    local ok_list, ok_err = plan_guard.from_resolution({ modules = {
+                        { name = "wippy/dataflow", version = "0.7.47", digest = "sha256:abc", source = "hub" },
+                        { name = "acme/alpha", version = "1.0.0" },
+                    } })
+                    test.is_nil(ok_err)
+                    test.eq(#ok_list, 2)
+                    test.eq(ok_list[1].module, "acme/alpha")
+                    test.eq(ok_list[2].module, "wippy/dataflow")
+                end)
+
+                it("refuses removed or malformed forms in parse_option with BAD_REQUEST", function()
+                    local omitted, omitted_err = plan_guard.parse_option(nil)
+                    test.is_nil(omitted)
+                    test.is_nil(omitted_err)
+
+                    local bad = {
+                        "not-a-list",
+                        42,
+                        { modules = { { module = "wippy/dataflow", version = "0.7.47" } } },
+                        { ["wippy/dataflow"] = "0.7.47" },
+                        { "wippy/dataflow" },
+                        { { name = "wippy/dataflow", version = "0.7.47" } },
+                        { { module = "wippy/dataflow", version = "0.7.47", extra = true } },
+                        { { module = "", version = "0.7.47" } },
+                        { { module = "wippy/dataflow", version = "" } },
+                        {
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                        },
+                        {
+                            { module = "wippy/dataflow", version = "0.7.47" },
+                            { module = "wippy/dataflow", version = "0.7.48" },
+                        },
+                    }
+                    for _, input in ipairs(bad) do
+                        local list, opt_err = plan_guard.parse_option(input)
+                        test.is_nil(list)
+                        test.not_nil(opt_err)
+                        test.eq(err_kind(opt_err), errors.INVALID)
+                        test.eq(err_code(opt_err), "BAD_REQUEST")
+                    end
+                end)
+
+                it("lists every changed module in details.modules", function()
+                    local expected = assert(plan_guard.parse_option({
+                        { module = "acme/alpha", version = "1.0.0" },
+                        { module = "acme/same", version = "v2.0.0+build.1" },
+                        { module = "wippy/dataflow", version = "0.7.47" },
+                    }))
+                    local actual = assert(plan_guard.from_resolution({ modules = {
+                        { name = "acme/alpha", version = "1.1.0" },
+                        { name = "acme/same", version = "2.0.0" },
+                        { name = "wippy/dataflow", version = "0.7.48" },
+                    } }))
+                    local drift_err = plan_guard.compare(expected, actual)
+                    test.not_nil(drift_err)
+                    test.eq(err_code(drift_err), "PLAN_OUTDATED")
+                    local d = err_details(drift_err)
+                    test.eq(d.module, "acme/alpha")
+                    test.eq(d.modules["1"].module, "acme/alpha")
+                    test.eq(d.modules["1"].planned_version, "1.0.0")
+                    test.eq(d.modules["1"].available_version, "1.1.0")
+                    test.eq(d.modules["2"].module, "wippy/dataflow")
+                    test.eq(d.modules["2"].planned_version, "0.7.47")
+                    test.eq(d.modules["2"].available_version, "0.7.48")
+                    test.is_nil(d.modules["3"])
+                end)
+
+                it("refuses malformed planned_resolution at the install border before governance", function()
+                    local svc, _, state, gov_state, migrated, _, consumer = transitive_drift_fixture()
+                    local out, install_err = svc:install({
+                        dependencies = { { id = "app.deps:consumer", component = consumer, version = ">=2.0.0" } },
+                        planned_resolution = { modules = { { name = consumer, version = "2.0.0" } } },
+                    }, { actor_id = "admin-1" })
+                    test.is_nil(out)
+                    test.eq(err_code(install_err), "BAD_REQUEST")
+                    test.eq(err_kind(install_err), errors.INVALID)
+                    test.eq(gov_state.publish_calls or 0, 0)
+                    test.eq(state.version, 90)
+                    test.is_nil(next(migrated))
+                end)
             end)
 
             -- wippy/foo moves from v1.2.3 to v1.3.0 and ships two bootloaders.

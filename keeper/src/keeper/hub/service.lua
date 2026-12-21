@@ -14,6 +14,7 @@ local ownership = require("ownership")
 local bootloader = require("bootloader")
 local bootloader_registry = require("bootloader_registry")
 local consumer_uses = require("consumer_uses")
+local plan_guard = require("plan_guard")
 
 local M = {}
 
@@ -136,6 +137,7 @@ local ERROR_KIND_BY_CODE = {
     DEPENDENCY_GRAPH_FAILED = errors.CONFLICT,
     DEPENDENCY_REQUIRED = errors.CONFLICT,
     MIGRATION_SELECTION_STALE = errors.CONFLICT,
+    PLAN_OUTDATED = errors.CONFLICT,
     UNAVAILABLE = errors.UNAVAILABLE,
 }
 
@@ -897,16 +899,20 @@ function Service:publish_dependency_changeset(args)
         return nil, err("BAD_REQUEST", "dependency publish action must be install or uninstall")
     end
 
-    local publish_options = {
+    local publish_options: { [string]: any } = {
         user_id = args.actor_id,
         message = args.message,
         source = "keeper.hub",
         request_hil = true,
         validate_consumer_uses = args.action == "install",
     }
+    if args.expected_resolution ~= nil then
+        publish_options.expected_resolution = args.expected_resolution
+    end
     local result, publish_err = self.governance.publish(changeset, publish_options)
     if publish_err then
-        if err_code_of(publish_err) == consumer_uses.CODE then return nil, publish_err end
+        local code = err_code_of(publish_err)
+        if code == consumer_uses.CODE or code == plan_guard.CODE then return nil, publish_err end
         return nil, err("CONFLICT", "registry publish failed: " .. tostring(publish_err), {
             action = args.action,
             entry_ids = entry_ids,
@@ -953,11 +959,20 @@ local function install_migration_components(plan: any, component: string)
     return components, planned
 end
 
--- The release a version names: the leading "v" and semver build metadata
--- ("+build") do not identify a different release.
-local function release_of(version)
-    local release = string.gsub(trim(version), "^v", "")
-    return (string.gsub(release, "%+.*$", ""))
+local release_of = plan_guard.release_of
+
+local function expected_resolution_for(confirmed, native_plan)
+    local planned
+    if native_plan then
+        local res_err
+        planned, res_err = plan_guard.from_resolution(native_plan.resolution)
+        if not planned then return nil, res_err end
+    end
+    if confirmed and planned then
+        local drift_err = plan_guard.compare(confirmed, planned)
+        if drift_err then return nil, drift_err end
+    end
+    return confirmed or planned, nil
 end
 
 function Service:prepare_install(args, reviewed_plan)
@@ -1022,7 +1037,7 @@ function Service:prepare_install(args, reviewed_plan)
     }, nil
 end
 
-function Service:install_batch(args, opts)
+function Service:install_batch(args, opts, confirmed_resolution)
     local dependencies = args.dependencies
     if not is_array(dependencies) or #dependencies == 0 then
         return nil, err("BAD_REQUEST", "dependencies must be a non-empty array")
@@ -1030,10 +1045,12 @@ function Service:install_batch(args, opts)
 
     local batch, batch_err = self:plan_install(args)
     if not batch then return nil, batch_err end
-    return self:apply_install_batch(args, opts, batch)
+    return self:apply_install_batch(args, opts, batch, nil, confirmed_resolution)
 end
 
-function Service:apply_install_batch(args, opts, batch, single_plan)
+function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_resolution)
+    local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, batch.native_plan)
+    if expected_err then return nil, expected_err end
     -- A deployment-root update can carry forward configured child roots.
     -- Apply the complete plan, including those roots, in the same transaction.
     local dependencies = batch.install_payload and batch.install_payload.dependencies or args.dependencies
@@ -1127,6 +1144,7 @@ function Service:apply_install_batch(args, opts, batch, single_plan)
                     action = "install",
                     entries = entries,
                     create_only = create_only,
+                    expected_resolution = expected_resolution,
                     message = "hub install " .. tostring(#entries) .. " dependencies",
                     baseline_version = baseline_version,
                 },
@@ -1638,6 +1656,7 @@ function Service:install_step_dispatch(opts)
                 entry = step.data.entry,
                 entries = step.data.entries,
                 create_only = step.data.create_only,
+                expected_resolution = step.data.expected_resolution,
                 actor_id = opts.actor_id,
                 message = step.data.message,
             })
@@ -1701,13 +1720,18 @@ function Service:install(args, opts)
     args = args or {}
     opts = opts or {}
 
+    local confirmed_resolution, confirmed_err = plan_guard.parse_option(args.planned_resolution)
+    if confirmed_err then return nil, confirmed_err end
+
     if args.dependencies ~= nil then
-        return self:install_batch(args, opts)
+        return self:install_batch(args, opts, confirmed_resolution)
     end
 
     local plan, plan_err, deployment = self:plan_install(args)
     if not plan then return nil, plan_err end
-    if deployment then return self:apply_install_batch(args, opts, deployment, plan) end
+    if deployment then return self:apply_install_batch(args, opts, deployment, plan, confirmed_resolution) end
+    local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, plan.native_plan)
+    if expected_err then return nil, expected_err end
     local prepared, prepare_err = self:prepare_install(args, plan)
     if not prepared then return nil, prepare_err end
     local planned = prepared.args
@@ -1748,6 +1772,7 @@ function Service:install(args, opts)
                     action = "install",
                     entries = prepared.entries,
                     create_only = prepared.create_only,
+                    expected_resolution = expected_resolution,
                     message = "hub install " .. entry.id .. " " .. entry.data.component .. " " .. entry.data.version,
                     baseline_version = baseline_version,
                 },
