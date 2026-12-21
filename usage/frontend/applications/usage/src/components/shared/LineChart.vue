@@ -199,20 +199,13 @@ watch(
   () => syncChart(),
 )
 
-// Also poll-sync every 500ms as a fallback for reactive edge cases
-let syncTimer: ReturnType<typeof setInterval> | null = null
-
 onMounted(() => {
   createChart()
   watchThemeChanges()
-  syncTimer = setInterval(() => {
-    if (chart && canvasRef.value) syncChart()
-  }, 500)
 })
 
 onUnmounted(() => {
   if (chart) { chart.destroy(); chart = null }
-  if (syncTimer) clearInterval(syncTimer)
   if (themeObserver) themeObserver.disconnect()
   if (mediaListener) window.matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', mediaListener)
 })

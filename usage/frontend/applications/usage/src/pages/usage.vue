@@ -4,7 +4,8 @@ import { Icon } from '@iconify/vue'
 import { useApi } from '../composables/useWippy'
 import {
   getUsageSummary, getUsageByTime, getUsageByModel, getUsageByUser,
-  type TokenTotals, type TimePeriod, type ModelUsage, type UserUsage
+  getModelsByName,
+  type TokenTotals, type TimePeriod, type ModelDescriptor, type ModelUsage, type UserUsage
 } from '../api/usage'
 import PageHeader from '../components/shared/PageHeader.vue'
 import LineChart, { type ChartSeries } from '../components/shared/LineChart.vue'
@@ -42,6 +43,14 @@ function pct(part: number, total: number): string {
 function shortModel(id: string): string {
   const parts = id.split('/')
   return parts[parts.length - 1] || id
+}
+
+function modelTitle(model: ModelUsage): string {
+  return model.title || shortModel(model.model_id)
+}
+
+function modelProvider(model: ModelUsage): string {
+  return model.provider || model.provider_id || ''
 }
 
 function formatTimePeriod(tp: string): string {
@@ -124,18 +133,25 @@ async function load() {
 
     timePeriods.value = timeRes.periods || []
 
-    const rawModels = modelRes.models || []
-    const totalModelTokens = rawModels.reduce((s: number, m: any) => s + (m.total_tokens || 0), 0)
-    models.value = rawModels.map((m: any) => ({
-      ...m,
-      percentage: totalModelTokens > 0 ? Math.round((m.total_tokens || 0) / totalModelTokens * 100) : 0,
+    const rawModels: ModelUsage[] = modelRes.models || []
+    const totalModelTokens = rawModels.reduce((sum, model) => sum + (model.total_tokens || 0), 0)
+    let descriptors: Record<string, ModelDescriptor> = {}
+    try {
+      descriptors = await getModelsByName(api, rawModels.map(model => model.model_id))
+    } catch {
+      // Usage remains useful if the optional Models catalog is unavailable.
+    }
+    models.value = rawModels.map(model => ({
+      ...model,
+      ...(descriptors[model.model_id] || {}),
+      percentage: totalModelTokens > 0 ? Math.round((model.total_tokens || 0) / totalModelTokens * 100) : 0,
     }))
 
-    const rawUsers = userRes.users || []
-    const totalUserTokens = rawUsers.reduce((s: number, u: any) => s + (u.total_tokens || 0), 0)
-    users.value = rawUsers.map((u: any) => ({
-      ...u,
-      percentage: totalUserTokens > 0 ? Math.round((u.total_tokens || 0) / totalUserTokens * 100) : 0,
+    const rawUsers: UserUsage[] = userRes.users || []
+    const totalUserTokens = rawUsers.reduce((sum, user) => sum + (user.total_tokens || 0), 0)
+    users.value = rawUsers.map(user => ({
+      ...user,
+      percentage: totalUserTokens > 0 ? Math.round((user.total_tokens || 0) / totalUserTokens * 100) : 0,
     }))
   } catch (e: any) {
     error.value = e.response?.data?.error || e.message
@@ -163,13 +179,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full flex flex-col">
+  <div class="usage-app h-full flex flex-col">
     <PageHeader title="Token Usage" :loading="loading" @refresh="load" />
 
     <div v-if="error" class="mx-4 mt-2 px-3 py-2 rounded text-[11px] flex items-center gap-2 bg-danger-500/15 text-danger-500">
       <Icon icon="tabler:alert-circle" class="w-3.5 h-3.5 shrink-0" />
       <span class="flex-1">{{ error }}</span>
-      <button @click="error = null" style="color: var(--p-text-muted-color)"><Icon icon="tabler:x" class="w-3 h-3" /></button>
+      <button type="button" aria-label="Dismiss error" @click="error = null" style="color: var(--p-text-muted-color)"><Icon icon="tabler:x" class="w-3 h-3" /></button>
     </div>
 
     <div class="flex-1 overflow-y-auto p-4 space-y-5">
@@ -177,6 +193,7 @@ onMounted(() => {
       <div class="flex items-center gap-2 flex-wrap">
         <button
           v-for="p in presets" :key="p.value"
+          type="button"
           class="period-btn" :class="{ active: period === p.value }"
           @click="selectPeriod(p.value)"
         >{{ p.label }}</button>
@@ -184,7 +201,7 @@ onMounted(() => {
           <input type="date" v-model="customStart" class="date-input" />
           <span class="text-[10px]" style="color: var(--p-text-muted-color)">to</span>
           <input type="date" v-model="customEnd" class="date-input" />
-          <button class="period-btn active" @click="applyCustomRange">Apply</button>
+          <button type="button" class="period-btn active" @click="applyCustomRange">Apply</button>
         </template>
       </div>
 
@@ -260,10 +277,17 @@ onMounted(() => {
           <span>By Model</span>
         </div>
         <div class="breakdown-list">
-          <div v-for="m in models" :key="m.model_id" class="breakdown-row">
-            <div class="flex items-center gap-2 min-w-0 flex-1">
-              <span class="font-mono text-[11px] truncate" style="color: var(--p-text-color)">{{ shortModel(m.model_id) }}</span>
-              <span class="text-[9px] px-1.5 py-0.5 rounded" style="background: color-mix(in srgb, var(--p-text-color) 10%, transparent); color: var(--p-text-muted-color)">{{ m.percentage }}%</span>
+          <div v-for="m in models" :key="m.model_id" class="breakdown-row model-row">
+            <div class="model-identity">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="model-title">{{ modelTitle(m) }}</span>
+                <span class="usage-chip">{{ m.percentage }}%</span>
+              </div>
+              <div class="model-meta">
+                <span v-if="modelProvider(m)" class="truncate">{{ modelProvider(m) }}</span>
+                <span v-if="m.provider_profile_id" class="truncate">{{ m.provider_profile_id }}</span>
+                <code :title="m.model_id" class="truncate">{{ m.model_id }}</code>
+              </div>
             </div>
             <div class="breakdown-bar-container">
               <div class="breakdown-bar" style="background: var(--p-primary-color)" :style="{ width: m.percentage + '%' }" />
@@ -353,6 +377,13 @@ onMounted(() => {
   display: flex; align-items: center; gap: 10px; padding: 6px 12px;
 }
 .breakdown-row:hover { background: var(--p-content-hover-background); }
+.model-row { min-height: 54px; }
+.model-identity { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.model-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: var(--p-text-color); }
+.model-meta { min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 9px; color: var(--p-text-muted-color); }
+.model-meta > * + *::before { content: '·'; margin-right: 6px; color: var(--p-text-muted-color); }
+.model-meta code { min-width: 0; font-size: 9px; color: var(--p-text-muted-color); }
+.usage-chip { flex-shrink: 0; padding: 2px 6px; border-radius: 999px; font-size: 9px; background: var(--usage-chip); color: var(--p-text-muted-color); }
 .breakdown-bar-container {
   width: 80px; height: 6px; background: var(--usage-chip);
   border-radius: 3px; overflow: hidden; flex-shrink: 0;

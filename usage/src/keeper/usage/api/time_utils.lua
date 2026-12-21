@@ -1,6 +1,5 @@
 local time = require("time")
-local sql = require("sql")
-local registry = require("registry")
+local token_usage_repo = require("token_usage_repo")
 
 local M = {}
 
@@ -85,115 +84,56 @@ function M.apply_percentages(rows, total_tokens)
     end
 end
 
-function M.get_db()
-    local entry, _ = registry.get("wippy.usage:target_db")
-    if not entry then return nil, "usage target_db not found" end
-    local db_id = entry.data and entry.data.default
-    if not db_id then return nil, "no default db" end
-    return sql.get(tostring(db_id))
+local function normalize_row(row: any): any
+    row = type(row) == "table" and row or {}
+    for _, field in ipairs(TOTAL_FIELDS) do
+        if field ~= "total_tokens" then row[field] = tonumber(row[field]) or 0 end
+    end
+    -- Thinking/cache counters describe subsets or cache activity. They are
+    -- useful detail, but are not extra billable tokens on top of input/output.
+    row.total_tokens = row.prompt_tokens + row.completion_tokens
+    return row
+end
+
+local function normalize_rows(rows: any): any
+    local out = type(rows) == "table" and rows or {}
+    for _, row in ipairs(out) do normalize_row(row) end
+    return out
 end
 
 function M.query_summary(tr)
-    local db, err = M.get_db()
-    if err then return nil, err end
-    if not db then return nil, "usage db unavailable" end
-
-    local rows, err = db:query([[
-        SELECT
-            COALESCE(SUM(prompt_tokens + completion_tokens), 0) as total_tokens,
-            COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-            COALESCE(SUM(completion_tokens), 0) as completion_tokens,
-            COALESCE(SUM(thinking_tokens), 0) as thinking_tokens,
-            COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) as cache_write_tokens,
-            COUNT(*) as request_count
-        FROM token_usage
-        WHERE timestamp >= ? AND timestamp <= ?
-    ]], { tr.start_iso, tr.end_iso })
-    db:release()
-    if err then return nil, err end
-    return rows and rows[1] or {}
+    local summary, err = token_usage_repo.get_summary(tr.start_unix, tr.end_unix)
+    if not summary then return nil, err end
+    return normalize_row({
+        prompt_tokens = summary.total_prompt_tokens,
+        completion_tokens = summary.total_completion_tokens,
+        thinking_tokens = summary.total_thinking_tokens,
+        cache_read_tokens = summary.total_cache_read_tokens,
+        cache_write_tokens = summary.total_cache_write_tokens,
+        request_count = summary.request_count,
+    })
 end
 
 function M.query_by_model(tr)
-    local db, err = M.get_db()
-    if err then return nil, err end
-    if not db then return nil, "usage db unavailable" end
-
-    local rows, err = db:query([[
-        SELECT model_id,
-            COALESCE(SUM(prompt_tokens + completion_tokens), 0) as total_tokens,
-            COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-            COALESCE(SUM(completion_tokens), 0) as completion_tokens,
-            COALESCE(SUM(thinking_tokens), 0) as thinking_tokens,
-            COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) as cache_write_tokens,
-            COUNT(*) as request_count
-        FROM token_usage
-        WHERE timestamp >= ? AND timestamp <= ?
-        GROUP BY model_id
-        ORDER BY total_tokens DESC
-    ]], { tr.start_iso, tr.end_iso })
-    db:release()
-    if err then return nil, err end
-    return rows or {}
+    local rows, err = token_usage_repo.get_usage_by_model(tr.start_unix, tr.end_unix)
+    if not rows then return nil, err end
+    normalize_rows(rows)
+    table.sort(rows, function(left, right) return left.total_tokens > right.total_tokens end)
+    return rows
 end
 
 function M.query_by_user(tr)
-    local db, err = M.get_db()
-    if err then return nil, err end
-    if not db then return nil, "usage db unavailable" end
-
-    local rows, err = db:query([[
-        SELECT user_id,
-            COALESCE(SUM(prompt_tokens + completion_tokens), 0) as total_tokens,
-            COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-            COALESCE(SUM(completion_tokens), 0) as completion_tokens,
-            COALESCE(SUM(thinking_tokens), 0) as thinking_tokens,
-            COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) as cache_write_tokens,
-            COUNT(*) as request_count
-        FROM token_usage
-        WHERE timestamp >= ? AND timestamp <= ?
-        GROUP BY user_id
-        ORDER BY total_tokens DESC
-    ]], { tr.start_iso, tr.end_iso })
-    db:release()
-    if err then return nil, err end
-    return rows or {}
+    local rows, err = token_usage_repo.get_usage_by_user(tr.start_unix, tr.end_unix)
+    if not rows then return nil, err end
+    normalize_rows(rows)
+    table.sort(rows, function(left, right) return left.total_tokens > right.total_tokens end)
+    return rows
 end
 
 function M.query_by_time(tr, interval)
-    local db, err = M.get_db()
-    if err then return nil, err end
-    if not db then return nil, "usage db unavailable" end
-
-    local fmt
-    if interval == "hour" then
-        fmt = "%Y-%m-%dT%H:00:00Z"
-    elseif interval == "day" then
-        fmt = "%Y-%m-%dT00:00:00Z"
-    else
-        fmt = "%Y-%m-%dT00:00:00Z"
-    end
-
-    local rows, err = db:query([[
-        SELECT strftime(']] .. fmt .. [[', timestamp) as time_period,
-            COALESCE(SUM(prompt_tokens + completion_tokens), 0) as total_tokens,
-            COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-            COALESCE(SUM(completion_tokens), 0) as completion_tokens,
-            COALESCE(SUM(thinking_tokens), 0) as thinking_tokens,
-            COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) as cache_write_tokens,
-            COUNT(*) as request_count
-        FROM token_usage
-        WHERE timestamp >= ? AND timestamp <= ?
-        GROUP BY time_period
-        ORDER BY time_period
-    ]], { tr.start_iso, tr.end_iso })
-    db:release()
-    if err then return nil, err end
-    return rows or {}
+    local rows, err = token_usage_repo.get_usage_by_time(tr.start_unix, tr.end_unix, interval)
+    if not rows then return nil, err end
+    return normalize_rows(rows)
 end
 
 return M

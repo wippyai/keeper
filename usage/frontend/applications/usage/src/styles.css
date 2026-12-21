@@ -18,7 +18,7 @@ html, body {
    both light and dark without picking up the proxy's surface-100/200
    (which stay light-grey in dark mode). Referenced from usage.vue and
    shared/LineChart.vue — keep names consistent. */
-:root {
+.usage-app {
   --usage-elevated: color-mix(in srgb, var(--p-content-background) 92%, var(--p-text-color) 8%);
   --usage-chip: color-mix(in srgb, var(--p-text-color) 10%, transparent);
 }
