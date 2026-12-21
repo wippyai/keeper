@@ -109,9 +109,10 @@ entries:
   - name: install_request
     kind: library.lua
     meta:
-      comment: Runs a Hub install in its own process so it finishes whether or not the HTTP client stays connected
+      comment: Runs a Hub install or uninstall in its own process, one at a time, so it finishes whether or not the caller stays connected
     source: file://install_request.lua
     modules:
+      - json
       - logger
       - process
     imports:
@@ -122,7 +123,7 @@ entries:
   - name: install_worker
     kind: process.lua
     meta:
-      comment: One Hub install, from re-plan through bootloaders, under the identity of the request that started it
+      comment: One Hub install or uninstall, from re-plan through bootloaders, under the identity of the request that started it
     source: file://install_worker.lua
     imports:
       hub_service: keeper.hub:service
@@ -315,7 +316,7 @@ entries:
       - http
     imports:
       api_http: keeper.hub.api:http
-      hub_service: keeper.hub:service
+      install_request: keeper.hub.api:install_request
     method: handler
     pool:
       size: 2

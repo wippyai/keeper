@@ -32,4 +32,18 @@ function M.install(args, opts)
     }, nil
 end
 
+function M.uninstall(args, opts)
+    report(args, "uninstall_started")
+    time.sleep(args.apply_for or "1ms")
+    report(args, "uninstall_done")
+    if args.fail then
+        return nil, errors.new({
+            kind = errors.CONFLICT,
+            message = "migrations are applied",
+            details = { code = "MIGRATIONS_APPLIED", migrations = { "app:one" } },
+        })
+    end
+    return { operation_id = "op-2", warnings = {}, actor_option = opts.actor_id }, nil
+end
+
 return M

@@ -8,7 +8,7 @@ entries:
       suite: hub_install_contract
     source: file://test.lua
     method: define_tests
-    modules: [registry, json, http_client, sql, security, funcs]
+    modules: [registry, json, http_client, sql, security, funcs, process]
     imports:
       test: wippy.test:test
       planner: keeper.hub:planner
@@ -56,6 +56,13 @@ entries:
     method: POST
     func: keeper.hub.api:install_dependency
     path: /install
+
+  - name: uninstall_endpoint
+    kind: http.endpoint
+    meta: {router: app.hub_contract:router}
+    method: POST
+    func: keeper.hub.api:uninstall_dependency
+    path: /uninstall
 
   - name: profile
     kind: ns.dependency

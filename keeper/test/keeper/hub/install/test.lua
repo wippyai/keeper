@@ -5,6 +5,8 @@ local json = require("json")
 local process = require("process")
 local channel = require("channel")
 local time = require("time")
+local funcs = require("funcs")
+local security = require("security")
 
 local topic_count = 0
 
@@ -17,10 +19,10 @@ end
 
 local URL = api_test.endpoint("/api/keeper-test/hub/install")
 
-local function post(args, topic, timeout)
+local function post(args, topic, timeout, operation)
     args.observer = process.pid()
     args.topic = topic
-    return http_client.post(URL, {
+    return http_client.post(URL .. "?operation=" .. (operation or "install"), {
         headers = { ["Content-Type"] = "application/json" },
         body = json.encode(args),
         timeout = timeout,
@@ -39,6 +41,14 @@ local function assert_steps(steps, expected)
         test.eq(next_step(steps), step)
     end
 end
+
+-- The identity and scope a root MCP session gives its tools.
+local function as_admin()
+    local policy = assert(security.policy("app.hub_install:allow"))
+    return funcs.new():with_actor(security.new_actor("hub-install-fixture", {})):with_scope(security.new_scope({ policy }))
+end
+
+local BUSY = "CONFLICT: another Hub install is still running"
 
 local INSTALL_STEPS = { "apply_started", "apply_done", "migrations", "bootloaders" }
 
@@ -122,6 +132,61 @@ local function define_tests()
             test.is_nil(admitted_err)
             test.eq(admitted.status_code, 200)
             assert_steps(steps, INSTALL_STEPS)
+        end)
+
+        for _, operation in ipairs({ "install", "uninstall" }) do
+            test.it("refuses the " .. operation .. " of the dependency tool while a change runs", function()
+                local steps, topic = listen_steps()
+                local _, client_err = post({ apply_for = "800ms" }, topic, "200ms")
+                test.not_nil(client_err)
+                test.eq(next_step(steps), "apply_started")
+
+                local result, err = as_admin():call("keeper.hub.tools:dependencies",
+                    { action = operation, component = "keeper/not-installed", id = "app.hub_install:not_installed" })
+                test.is_nil(result)
+                test.contains(tostring(err), BUSY)
+                assert_steps(steps, { "apply_done", "migrations", "bootloaders" })
+            end)
+        end
+
+        test.it("refuses an install while an uninstall runs", function()
+            local steps, topic = listen_steps()
+            local _, client_err = post({ apply_for = "800ms" }, topic, "200ms", "uninstall")
+            test.not_nil(client_err)
+            test.eq(next_step(steps), "uninstall_started")
+
+            local rejected, rejected_err = post({}, topic, "5s")
+            test.is_nil(rejected_err)
+            test.eq(rejected.status_code, 409)
+            test.eq(json.decode(rejected.body).code, "CONFLICT")
+            assert_steps(steps, { "uninstall_done" })
+        end)
+
+        test.it("gives a Lua caller the result and the error of the service", function()
+            local _, topic = listen_steps()
+            local function call(args)
+                args.observer = process.pid()
+                args.topic = topic
+                local answer
+                for _ = 1, 40 do
+                    answer = assert(as_admin():call("app.hub_install:stub_call", { operation = "uninstall", args = args }))
+                    if not answer.err or answer.err.code ~= "CONFLICT" then break end
+                    time.sleep("50ms")
+                end
+                return answer.result, answer.err
+            end
+
+            local result, err = call({})
+            test.is_nil(err)
+            test.eq(result.operation_id, "op-2")
+            test.eq(result.actor_option, "hub-install-fixture")
+            test.is_nil(result.success)
+
+            local failed, failure = call({ fail = true })
+            test.is_nil(failed)
+            test.eq(failure.code, "MIGRATIONS_APPLIED")
+            test.eq(failure.message, "migrations are applied")
+            test.eq(failure.details.migrations[1], "app:one")
         end)
 
         test.it("runs a dry run alongside an install", function()

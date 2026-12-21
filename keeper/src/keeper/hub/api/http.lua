@@ -122,6 +122,18 @@ function M.encoded_response(result, service_err)
     return { status = status, body = encoded }
 end
 
+-- The answer that encoded_response was given: the result, or nil and a service
+-- error with its code, message and details.
+function M.decoded_response(response)
+    local body, decode_err = json.decode(response.body)
+    if not body then return nil, { code = "INTERNAL", message = tostring(decode_err) } end
+    if response.status ~= http.STATUS.OK then
+        return nil, { code = body.code, message = body.error, details = body.details }
+    end
+    body.success = nil
+    return body, nil
+end
+
 function M.write_encoded_response(res, response)
     res:set_status(response.status)
     res:set_content_type(http.CONTENT.JSON)
