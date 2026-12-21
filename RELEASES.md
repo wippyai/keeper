@@ -1,5 +1,18 @@
 # Release Notes
 
+## keeper/keeper 0.5.136
+
+An update installs exactly the plan that was confirmed. When a module is
+published while the update is being prepared, nothing is changed; the page names
+the module and asks to start the update again (`PLAN_OUTDATED`).
+
+Keeper stays available after an update that replaces Keeper itself. Until now
+its service could stop for good, and no module could be installed, updated or
+removed until the application was restarted.
+
+After updating to this version, restart the application once: the previous
+Keeper still runs this first update.
+
 ## keeper/keeper 0.5.135
 
 Registry entry pages and limited lists have a fixed order (ascending entry id),
