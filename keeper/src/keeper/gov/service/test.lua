@@ -3,6 +3,25 @@ local registry = require("registry")
 local gov_client = require("gov_client")
 local gov_consts = require("gov_consts")
 local fs = require("fs")
+local time = require("time")
+
+local function copy_value(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for k, v in pairs(value) do out[k] = copy_value(v) end
+    return out
+end
+
+local function wait_for_governance_ready(attempts)
+    local last_err = nil
+    for _ = 1, attempts do
+        local state, err = gov_client.get_state({}, "3s")
+        if state and not err then return state, nil end
+        last_err = err
+        time.sleep("250ms")
+    end
+    return nil, last_err
+end
 
 local function with_managed_namespaces(namespaces, fn)
     local before = gov_consts.get_managed_namespaces()
@@ -288,6 +307,325 @@ return { run = run }
                     test.not_nil(companion)
                     test.eq(companion.data.from, "beforeprobe:entry")
                     test.eq(after, before + 1)
+                end)
+            end)
+        end)
+
+        describe("plan resolution guard", function()
+            local function current_resolution_modules()
+                local snapshot = assert(registry.snapshot())
+                local state = assert(snapshot:state())
+                local out = {}
+                for _, mod in ipairs((state.resolution and state.resolution.modules) or {}) do
+                    table.insert(out, { module = mod.name, version = mod.version })
+                end
+                table.sort(out, function(a, b) return a.module < b.module end)
+                return out
+            end
+
+            it("refuses before apply with PLAN_OUTDATED when expected_resolution disagrees with the planned resolution", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 1, "test host must report resolved modules")
+                    local target = modules[1]
+                    local available = target.version
+                    target.version = "0.0.1"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:drift", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+
+                    if registry.get("planprobe:drift") then
+                        gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:drift" } } })
+                    end
+
+                    test.is_nil(result)
+                    test.not_nil(apply_err)
+                    test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.CONFLICT))
+                    test.is_true(apply_err:retryable())
+                    local details = apply_err:details()
+                    test.eq(details.code, "PLAN_OUTDATED")
+                    test.eq(details.module, target.module)
+                    test.eq(details.planned_version, "0.0.1")
+                    test.eq(details.available_version, available)
+                    test.eq(apply_err:message(), string.format(
+                        "%s %s was published while this update was being prepared. Nothing was changed. Start the update again.",
+                        target.module, available))
+                    test.eq(registry.current_version():id(), before)
+                    test.is_nil(registry.get("planprobe:drift"))
+                end)
+            end)
+
+            it("names the first differing module and counts the rest when multiple modules changed", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 2, "test host must report at least two resolved modules")
+                    local first, second = modules[1], modules[2]
+                    local first_available, second_available = first.version, second.version
+                    first.version = "0.0.1"
+                    second.version = "0.0.2"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:multi", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+
+                    if registry.get("planprobe:multi") then
+                        gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:multi" } } })
+                    end
+
+                    test.is_nil(result)
+                    test.not_nil(apply_err)
+                    test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.CONFLICT))
+                    test.is_true(apply_err:retryable())
+                    local details = apply_err:details()
+                    test.eq(details.code, "PLAN_OUTDATED")
+                    test.eq(details.module, first.module)
+                    test.eq(details.planned_version, "0.0.1")
+                    test.eq(details.available_version, first_available)
+                    test.eq(details.modules["1"].module, first.module)
+                    test.eq(details.modules["1"].planned_version, "0.0.1")
+                    test.eq(details.modules["1"].available_version, first_available)
+                    test.eq(details.modules["2"].module, second.module)
+                    test.eq(details.modules["2"].planned_version, "0.0.2")
+                    test.eq(details.modules["2"].available_version, second_available)
+                    test.eq(apply_err:message(), string.format(
+                        "%s %s and 1 more module were published while this update was being prepared. Nothing was changed. Start the update again.",
+                        first.module, first_available))
+                    test.eq(registry.current_version():id(), before)
+                end)
+            end)
+
+            it("refuses malformed expected_resolution at the governance border with BAD_REQUEST", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:badopt", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    for _, malformed in ipairs({
+                        { modules = { { name = "wippy/dataflow", version = "0.7.47" } } },
+                        { { name = "wippy/dataflow", version = "0.7.47" } },
+                    }) do
+                        local result, apply_err = gov_client.request_changes(
+                            { { kind = "entry.create", entry = entry } },
+                            { expected_resolution = malformed }
+                        )
+                        if registry.get("planprobe:badopt") then
+                            gov_client.request_changes({ { kind = "entry.delete", entry = { id = "planprobe:badopt" } } })
+                        end
+                        test.is_nil(result)
+                        test.not_nil(apply_err)
+                        test.is_true(type(apply_err) == "userdata" and errors.is(apply_err, errors.INVALID))
+                        test.eq(apply_err:details().code, "BAD_REQUEST")
+                        test.eq(registry.current_version():id(), before)
+                        test.is_nil(registry.get("planprobe:badopt"))
+                    end
+                end)
+            end)
+
+            it("applies when expected_resolution matches including build metadata and before_apply extra ops", function()
+                with_managed_namespaces({ "planprobe" }, function()
+                    local observer = {
+                        id = "planprobe:observer", kind = "function.lua",
+                        meta = { type = "registry.observer", priority = 1, phase = "before_apply",
+                            kinds = { "registry.entry" } },
+                        data = { method = "run", source = [[
+local function run(args)
+    for _, op in ipairs(args.planned or {}) do
+        if op.entry.id == "planprobe:equal" and op.op == "create" then
+            return { ops = { { kind = "entry.create", entry = { id = "planprobe:companion",
+                kind = "registry.entry", meta = {}, data = { from = op.entry.id } } } } }
+        end
+    end
+    return { ops = {} }
+end
+return { run = run }
+]] },
+                    }
+                    local _, obs_err = gov_client.request_changes({ { kind = "entry.create", entry = observer } })
+                    test.is_nil(obs_err)
+
+                    local modules = current_resolution_modules()
+                    test.is_true(#modules >= 1)
+                    modules[1].version = "v" .. modules[1].version .. "+stage.20261221"
+
+                    local before = registry.current_version():id()
+                    local entry = { id = "planprobe:equal", kind = "registry.entry", meta = {}, data = { value = 1 } }
+                    local result, apply_err = gov_client.request_changes(
+                        { { kind = "entry.create", entry = entry } },
+                        { expected_resolution = modules }
+                    )
+                    local after = registry.current_version():id()
+                    local created = registry.get("planprobe:equal")
+                    local companion = registry.get("planprobe:companion")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "planprobe:companion" } },
+                        { kind = "entry.delete", entry = { id = "planprobe:equal" } },
+                        { kind = "entry.delete", entry = { id = "planprobe:observer" } },
+                    })
+
+                    test.is_nil(apply_err, tostring(apply_err))
+                    test.not_nil(result)
+                    test.eq(after, before + 1)
+                    test.not_nil(created)
+                    test.not_nil(companion)
+                end)
+            end)
+        end)
+
+        describe("self-replacement beyond default stop timeout", function()
+            local function slow_observer_entry()
+                return {
+                    id = "selfreplaceprobe:slow_observer",
+                    kind = "function.lua",
+                    meta = {
+                        type = "registry.observer",
+                        priority = 1,
+                    },
+                    data = {
+                        method = "run",
+                        modules = { "time" },
+                        source = [[
+local time = require("time")
+local function run(args)
+    for _, op in ipairs((args and args.changeset) or {}) do
+        if op.entry and op.entry.id == "selfreplaceprobe:slow_marker" and op.kind ~= "entry.delete" then
+            time.sleep("11s")
+            break
+        end
+    end
+    return { success = true }
+end
+return { run = run }
+]],
+                    },
+                }
+            end
+
+            it("survives a code update whose worker runs longer than 10s", function()
+                with_managed_namespaces({ "keeper.gov.service", "selfreplaceprobe" }, function()
+                    local original_central, get_err = registry.get("keeper.gov.service:central")
+                    test.is_nil(get_err)
+                    test.not_nil(original_central)
+
+                    local _, obs_err = gov_client.request_changes({
+                        { kind = "entry.create", entry = slow_observer_entry() },
+                    }, {}, "15s")
+                    test.is_nil(obs_err)
+
+                    local updated_central = copy_value(original_central)
+                    updated_central.data.source = tostring(updated_central.data.source) .. "\n-- code update probe\n"
+
+                    local update_res, update_err = gov_client.request_changes({
+                        { kind = "entry.update", entry = updated_central },
+                        {
+                            kind = "entry.create",
+                            entry = {
+                                id = "selfreplaceprobe:slow_marker",
+                                kind = "registry.entry",
+                                meta = {},
+                                data = { phase = "code" },
+                            },
+                        },
+                    }, {}, "30s")
+
+                    local state, ready_err = wait_for_governance_ready(20)
+                    local next_res, next_err = nil, nil
+                    if state then
+                        next_res, next_err = gov_client.request_changes({
+                            {
+                                kind = "entry.create",
+                                entry = {
+                                    id = "selfreplaceprobe:after_code",
+                                    kind = "registry.entry",
+                                    meta = {},
+                                    data = { ok = true },
+                                },
+                            },
+                        }, {}, "15s")
+                    end
+                    local after_entry = registry.get("selfreplaceprobe:after_code")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:after_code" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_marker" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_observer" } },
+                        { kind = "entry.update", entry = original_central },
+                    }, {}, "15s")
+
+                    test.is_nil(update_err)
+                    test.not_nil(update_res)
+                    test.is_nil(ready_err)
+                    test.not_nil(state)
+                    test.is_nil(next_err)
+                    test.not_nil(next_res)
+                    test.not_nil(after_entry)
+                end)
+            end)
+
+            it("survives a service entry replacement whose worker runs longer than 10s", function()
+                with_managed_namespaces({ "keeper.gov.service", "selfreplaceprobe" }, function()
+                    local original_service, get_err = registry.get("keeper.gov.service:central.service")
+                    test.is_nil(get_err)
+                    test.not_nil(original_service)
+
+                    local _, obs_err = gov_client.request_changes({
+                        { kind = "entry.create", entry = slow_observer_entry() },
+                    }, {}, "15s")
+                    test.is_nil(obs_err)
+
+                    local updated_service = copy_value(original_service)
+                    updated_service.data.lifecycle = updated_service.data.lifecycle or {}
+                    updated_service.data.lifecycle.stable_threshold = "6s"
+
+                    local update_res, update_err = gov_client.request_changes({
+                        { kind = "entry.update", entry = updated_service },
+                        {
+                            kind = "entry.create",
+                            entry = {
+                                id = "selfreplaceprobe:slow_marker",
+                                kind = "registry.entry",
+                                meta = {},
+                                data = { phase = "service" },
+                            },
+                        },
+                    }, {}, "30s")
+
+                    local state, ready_err = wait_for_governance_ready(20)
+                    local next_res, next_err = nil, nil
+                    if state then
+                        next_res, next_err = gov_client.request_changes({
+                            {
+                                kind = "entry.create",
+                                entry = {
+                                    id = "selfreplaceprobe:after_service",
+                                    kind = "registry.entry",
+                                    meta = {},
+                                    data = { ok = true },
+                                },
+                            },
+                        }, {}, "15s")
+                    end
+                    local after_entry = registry.get("selfreplaceprobe:after_service")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:after_service" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_marker" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_observer" } },
+                        { kind = "entry.update", entry = original_service },
+                    }, {}, "15s")
+
+                    test.is_nil(update_err)
+                    test.not_nil(update_res)
+                    test.is_nil(ready_err)
+                    test.not_nil(state)
+                    test.is_nil(next_err)
+                    test.not_nil(next_res)
+                    test.not_nil(after_entry)
                 end)
             end)
         end)
