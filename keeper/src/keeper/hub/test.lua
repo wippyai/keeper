@@ -6759,6 +6759,142 @@ local function define_tests()
                 test.eq((calls.uninstall :: any).opts.actor_id, "admin-1")
             end)
 
+            it("resolves single candidates, defaults, and optional native requirements on MCP install and names possible values when missing", function()
+                local pl = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/widget"] = {
+                            {
+                                version = "1.0.0",
+                                entry_kinds = { "ns.requirement" },
+                                inspect = {
+                                    entries = {
+                                        {
+                                            id = "acme.widget:optional_note",
+                                            kind = "ns.requirement",
+                                            meta = { value_type = "string" },
+                                            data = { name = "optional_note", required = false },
+                                        },
+                                        {
+                                            id = "acme.widget:endpoint",
+                                            kind = "ns.requirement",
+                                            data = {
+                                                name = "endpoint",
+                                                default = "https://service.example/v1",
+                                                targets = { { entry = "acme.widget:cfg", path = ".endpoint" } },
+                                            },
+                                        },
+                                        {
+                                            id = "acme.widget:uploads",
+                                            kind = "ns.requirement",
+                                            meta = { value_kind = "fs.directory" },
+                                            data = {
+                                                name = "uploads",
+                                                targets = { { entry = "acme.widget:cfg", path = ".uploads" } },
+                                            },
+                                        },
+                                        {
+                                            id = "acme.widget:router",
+                                            kind = "ns.requirement",
+                                            meta = { value_kind = "http.router" },
+                                            data = {
+                                                name = "router",
+                                                targets = { { entry = "acme.widget:ep", path = ".meta.router" } },
+                                            },
+                                        },
+                                    },
+                                },
+                                requirements = {
+                                    {
+                                        name = "endpoint",
+                                        default = "https://service.example/v1",
+                                        targets = { { entry = "acme.widget:cfg", path = ".endpoint" } },
+                                    },
+                                    {
+                                        name = "uploads",
+                                        meta = { value_kind = "fs.directory" },
+                                        targets = { { entry = "acme.widget:cfg", path = ".uploads" } },
+                                    },
+                                    {
+                                        name = "router",
+                                        meta = { value_kind = "http.router" },
+                                        targets = { { entry = "acme.widget:ep", path = ".meta.router" } },
+                                    },
+                                },
+                            },
+                        },
+                    }),
+                    registry = fake_registry({
+                        { id = "app:uploads", kind = "fs.directory", meta = {}, data = {} },
+                        { id = "app:api", kind = "http.router", meta = {}, data = {} },
+                        { id = "app:public", kind = "http.router", meta = {}, data = {} },
+                    }),
+                }) :: any
+                local plan_wrapper = {
+                    plan_install = function(args) return pl:plan_install(args) end,
+                }
+                local svc = hub.new({ planner = plan_wrapper }) :: any
+
+                local out, install_err = hub_dependencies_tool._handle({
+                    action = "install",
+                    component = "acme/widget",
+                    version = "1.0.0",
+                    dry_run = true,
+                }, {
+                    actor_id = "admin-1",
+                    hub_service = {
+                        install = function(args, opts) return svc:install(args, opts) end,
+                    },
+                    planner = plan_wrapper,
+                })
+
+                test.is_nil(out)
+                test.not_nil(install_err)
+                test.eq(err_code(install_err), "REQUIREMENTS_MISSING")
+                local message = install_err:message()
+                test.not_nil(string.find(message, "acme.widget:router", 1, true), message)
+                test.not_nil(string.find(message, "http.router", 1, true), message)
+                test.not_nil(string.find(message, "app:api", 1, true), message)
+                test.not_nil(string.find(message, "app:public", 1, true), message)
+                test.is_nil(string.find(message, "acme.widget:endpoint", 1, true), message)
+                test.is_nil(string.find(message, "acme.widget:uploads", 1, true), message)
+                test.is_nil(string.find(message, "acme.widget:optional_note", 1, true), message)
+            end)
+
+            it("preserves required=false when reading ns.requirement entries", function()
+                local pl = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/optional"] = {
+                            {
+                                version = "1.0.0",
+                                entry_kinds = { "ns.requirement" },
+                                inspect = {
+                                    entries = {
+                                        {
+                                            id = "acme.optional:note",
+                                            kind = "ns.requirement",
+                                            meta = { value_type = "string" },
+                                            data = { name = "note", required = false },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    }),
+                    registry = fake_registry({}),
+                }) :: any
+                local plan, plan_err = pl:plan_install({
+                    component = "acme/optional",
+                    version = "1.0.0",
+                })
+                test.is_nil(plan_err)
+                test.is_true(plan.applicable)
+                test.eq(#plan.missing_requirements, 0)
+                local req = find_requirement(plan, "acme.optional:note")
+                test.not_nil(req)
+                test.is_false(req.required)
+                test.is_false(req.missing)
+            end)
+
             it("routes migration list and up/down runs through canonical services", function()
                 local calls = {}
                 local fake_service = {
