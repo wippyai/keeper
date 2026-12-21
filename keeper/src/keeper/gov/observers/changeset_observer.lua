@@ -176,7 +176,7 @@ local function run(args)
     -- Log the summary
     log:info("Registry change summary", summary)
 
-    log:info("Changeset processing complete", {
+    log:debug("Changeset processing complete", {
         request_id = request_id,
         user_id = user_id,
         operations_processed = summary.operation_counts.total,

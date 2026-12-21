@@ -1,5 +1,12 @@
 # Release Notes
 
+## keeper/keeper 0.5.137
+
+The terminal stays readable after a start. The steps in which Keeper copies the
+registry into its state database are logged at debug, so the message that says
+where to open the application stays on the screen. One line per registry change,
+warnings and errors stay at info; System logs shows every line.
+
 ## keeper/keeper 0.5.136
 
 An update installs exactly the plan that was confirmed. When a module is

@@ -30,7 +30,7 @@ local function run(args)
 
     local is_version_operation = #changeset == 0
 
-    log:info("Processing registry changes", {
+    log:debug("Processing registry changes", {
         changeset_count = #changeset,
         version = result.version,
         request_id = request_id,
@@ -58,7 +58,7 @@ local function run(args)
         }
     end
 
-    log:info("Registry changes handed to state orchestrator", {
+    log:debug("Registry changes handed to state orchestrator", {
         changeset_count = #changeset,
         version = result.version,
         request_id = request_id,

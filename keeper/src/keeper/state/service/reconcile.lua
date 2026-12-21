@@ -63,7 +63,7 @@ end
 local needs_update = M.needs_update
 
 local function get_state_entries(branch)
-    log:info("Loading state entries", {branch = branch})
+    log:debug("Loading state entries", {branch = branch})
 
     local reader, err = state_reader.for_branch(branch)
     if err then
@@ -77,13 +77,13 @@ local function get_state_entries(branch)
         return nil, err
     end
 
-    log:info("State entries loaded", {count = #entries})
+    log:debug("State entries loaded", {count = #entries})
 
     return index_entries_by_chunks(entries), nil
 end
 
 local function get_state_edges(branch)
-    log:info("Loading state edges", {branch = branch})
+    log:debug("Loading state edges", {branch = branch})
 
     local reader, err = state_reader.for_edges(branch)
     if err then
@@ -97,38 +97,38 @@ local function get_state_edges(branch)
         return nil, err
     end
 
-    log:info("State edges loaded", {count = #edges})
+    log:debug("State edges loaded", {count = #edges})
 
     return index_edges_by_key(edges), nil
 end
 
 local function reconcile()
-    log:info("Starting state reconciliation")
+    log:debug("Starting state reconciliation")
 
-    log:info("Getting registry snapshot")
+    log:debug("Getting registry snapshot")
     local snapshot, err = registry.snapshot()
     if err then
         log:error("Failed to get registry snapshot", { error = err })
         return nil, err
     end
 
-    log:info("Getting registry entries")
+    log:debug("Getting registry entries")
     local registry_entries, err = snapshot:entries()
     if err then
         log:error("Failed to get registry entries", { error = err })
         return nil, err
     end
 
-    log:info("Retrieved registry entries", { count = #registry_entries })
+    log:debug("Retrieved registry entries", { count = #registry_entries })
 
-    log:info("Loading state entries from database")
+    log:debug("Loading state entries from database")
     local state_entries, err = get_state_entries(consts.BRANCH.MAIN)
     if err then
         log:error("Failed to get state entries", { error = err })
         return nil, err
     end
 
-    log:info("Loading state edges from database")
+    log:debug("Loading state edges from database")
     local state_edges, err = get_state_edges(consts.BRANCH.MAIN)
     if err then
         log:error("Failed to get state edges", { error = err })
@@ -140,8 +140,8 @@ local function reconcile()
         state_count = state_count + 1
     end
 
-    log:info("Retrieved state entries", { count = state_count })
-    log:info("Starting entry reconciliation", { total = #registry_entries })
+    log:debug("Retrieved state entries", { count = state_count })
+    log:debug("Starting entry reconciliation", { total = #registry_entries })
 
     local commands = {}
     local stats = {
@@ -159,7 +159,7 @@ local function reconcile()
         log:debug("Processing entry", { index = i, id = entry.id })
 
         if i - last_progress >= progress_interval then
-            log:info("Reconciliation progress", {
+            log:debug("Reconciliation progress", {
                 processed = i,
                 total = #registry_entries,
                 percent = math.floor((i / #registry_entries) * 100),
@@ -229,21 +229,21 @@ local function reconcile()
         ::continue::
     end
 
-    log:info("Checking for deleted entries")
+    log:debug("Checking for deleted entries")
 
     for entry_id, _ in pairs(state_entries) do
         if not registry_ids[entry_id] then
             local cmd, cmd_err = materialize.to_delete_command(entry_id, consts.BRANCH.MAIN)
             if cmd then
                 table.insert(commands, cmd)
-                log:info("Entry deleted from registry", { id = entry_id })
+                log:debug("Entry deleted from registry", { id = entry_id })
             else
                 log:warn("Failed to create delete command", { id = entry_id, error = cmd_err })
             end
         end
     end
 
-    log:info("Reconciliation analysis complete", {
+    log:debug("Reconciliation analysis complete", {
         total_commands = #commands,
         created = stats.created,
         updated = stats.updated,
@@ -252,7 +252,7 @@ local function reconcile()
     })
 
     if #commands == 0 then
-        log:info("No changes to apply")
+        log:debug("No changes to apply")
         return {
             success = true,
             changes_made = false,
@@ -264,7 +264,7 @@ local function reconcile()
     local batch_size = 100
     local total_batches = math.ceil(#commands / batch_size)
 
-    log:info("Applying commands in batches", {
+    log:debug("Applying commands in batches", {
         total_commands = #commands,
         batch_size = batch_size,
         total_batches = total_batches
@@ -308,7 +308,7 @@ local function reconcile()
             return nil, "Failed to commit transaction: " .. commit_err
         end
 
-        log:info("Batch applied", {
+        log:debug("Batch applied", {
             batch = batch_num,
             total = total_batches,
             commands = #batch
@@ -317,7 +317,7 @@ local function reconcile()
 
     db:release()
 
-    log:info("Reconciliation completed successfully", stats)
+    log:debug("Reconciliation completed successfully", stats)
 
     return {
         success = true,
@@ -329,7 +329,7 @@ local function reconcile()
 end
 
 local function run(args)
-    log:info("State reconciliation worker starting")
+    log:debug("State reconciliation worker starting")
 
     local result, err = reconcile()
     if err then
@@ -337,7 +337,7 @@ local function run(args)
         return { success = false, error = err }
     end
 
-    log:info("Reconciliation worker exiting with result", {
+    log:debug("Reconciliation worker exiting with result", {
         success = result.success,
         changes_made = result.changes_made
     })
