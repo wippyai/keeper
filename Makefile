@@ -1,4 +1,4 @@
-.PHONY: lint lint-keeper lint-usage test build build-keeper-frontend build-keeper-git-frontend build-wippy-monaco-frontend build-usage-frontend clean-static dev dev-keeper dev-keeper-git dev-wippy-monaco dev-usage smoke publish-dry-run publish-keeper-dry-run publish-usage-dry-run publish publish-keeper publish-usage
+.PHONY: lint lint-keeper lint-usage test test-names build build-keeper-frontend build-keeper-git-frontend build-wippy-monaco-frontend build-usage-frontend clean-static dev dev-keeper dev-keeper-git dev-wippy-monaco dev-usage smoke publish-dry-run publish-keeper-dry-run publish-usage-dry-run publish publish-keeper publish-usage
 
 WIPPY ?= wippy
 
@@ -13,6 +13,10 @@ lint: lint-keeper lint-usage
 #   make test SUITES="keeper.develop.integrate.pipeline:step_runner_test"
 test:
 	WIPPY=$(WIPPY) ./test.sh $(SUITES)
+
+# Start the module in an app whose router and web server have names of their own.
+test-names:
+	WIPPY=$(WIPPY) node --test keeper/test/other_names_test.mjs
 
 lint-keeper:
 	@set -e; \

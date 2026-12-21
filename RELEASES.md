@@ -1,5 +1,17 @@
 # Release Notes
 
+## Next keeper/keeper
+
+Keeper starts in an application whose router, web server or database has another
+name than `app:api`, `app:gateway` or `app:db`. Every entry now follows the
+values `api_router`, `ui_server` and `app_db`.
+
+An application that has `app:api` and sets another `api_router` finds five routes
+at a new address, on the router it set, where the other Keeper routes already
+are: `/keeper/git/pull-request`, `/keeper/events/subscribe`,
+`/keeper/events/unsubscribe`, `/keeper/hub/registry` and
+`/keeper/hub/dependencies/fill-gaps`. Nothing moves with the default.
+
 ## keeper/keeper 0.5.137
 
 The terminal stays readable after a start. The steps in which Keeper copies the

@@ -121,9 +121,15 @@ entries:
         path: .meta.router
       - entry: keeper.hub.api:browse_modules.endpoint
         path: .meta.router
+      - entry: keeper.hub.api:fill_gaps.endpoint
+        path: .meta.router
       - entry: keeper.hub.api:get_readme
         path: .meta.router
       - entry: keeper.hub.api:get_readme.endpoint
+        path: .meta.router
+      - entry: keeper.hub.api:get_registry
+        path: .meta.router
+      - entry: keeper.hub.api:get_registry.endpoint
         path: .meta.router
       - entry: keeper.hub.api:install_dependency
         path: .meta.router
@@ -157,6 +163,14 @@ entries:
         path: .meta.router
       - entry: keeper.hub.api:uninstall_dependency.endpoint
         path: .meta.router
+      - entry: keeper.events.api:subscribe
+        path: .meta.router
+      - entry: keeper.events.api:subscribe.endpoint
+        path: .meta.router
+      - entry: keeper.events.api:unsubscribe
+        path: .meta.router
+      - entry: keeper.events.api:unsubscribe.endpoint
+        path: .meta.router
       - entry: keeper.git.api:explain
         path: .meta.router
       - entry: keeper.git.api:explain.endpoint
@@ -172,6 +186,10 @@ entries:
       - entry: keeper.git.api:list_clusters
         path: .meta.router
       - entry: keeper.git.api:list_clusters.endpoint
+        path: .meta.router
+      - entry: keeper.git.api:pull_request
+        path: .meta.router
+      - entry: keeper.git.api:pull_request.endpoint
         path: .meta.router
       - entry: keeper.git.api:push
         path: .meta.router
@@ -402,6 +420,10 @@ entries:
         path: .meta.target_db
       - entry: keeper.mcp.migrations:migration_06
         path: .meta.target_db
+      - entry: keeper.mcp.migrations:migration_07
+        path: .meta.target_db
+      - entry: keeper.mcp.security:endpoint_db_access
+        path: .policy.resources
 
   # keeper:admin_scope
   - name: admin_scope
@@ -515,6 +537,8 @@ entries:
       - entry: keeper.components:ui_static
         path: .meta.server
       - entry: keeper.components:git_static
+        path: .meta.server
+      - entry: keeper.components:wippy_monaco_static
         path: .meta.server
 
   # keeper:process_host
