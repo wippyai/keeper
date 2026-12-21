@@ -2,7 +2,7 @@
 # Reproducible runner for the keeper Lua test suites.
 #
 # Boots the keeper-test harness (keeper/test) with the module test.env sourced
-# and drives the wippy.test CLI runner (`wippy run test <id>`). Test-typed
+# and drives the wippy.test CLI runner (`wippy test`). Test-typed
 # entries are dropped from the published registry by keeper/wippy.yaml's
 # exclude_meta.type=[test]; the CLI cannot express clearing that list
 # (`--set exclude_meta.type=` sets an empty scalar, not an empty list, and the
@@ -11,10 +11,8 @@
 # keeper/wippy.yaml.orig heals runs interrupted after the in-place write.
 # git is never touched.
 #
-# Usage: ./test.sh [suite_id ...]
-# Without suite IDs, run the Hub and Hub security suites plus the governance
-# coordinator's cancellation-drain suite plus native requirement/preview guards.
-# Explicit suite IDs replace this list.
+# Usage: ./test.sh [suite_filter ...]
+# Without arguments, runs every discovered test entry in one pass.
 set -euo pipefail
 
 WIPPY="${WIPPY:-wippy}"
@@ -23,14 +21,6 @@ TEST_DIR="$REPO_ROOT/keeper/test"
 WIPPY_YAML="$REPO_ROOT/keeper/wippy.yaml"
 TEST_ENV="$TEST_DIR/.wippy/test.env"
 make -C "$REPO_ROOT" prepare-test
-
-SUITES=("$@")
-if [ ${#SUITES[@]} -eq 0 ]; then
-    SUITES=(
-        "keeper.hub:test" "keeper.hub.security:security_test" "keeper.hub.security:resolution_test"
-        "keeper.gov.service:central_test" "app.required:test" "app.hub_preview:test" "app.hub_install:test"
-    )
-fi
 
 # The pristine copy lives next to the tracked file so a crashed run leaves a
 # durable marker. Its presence on start means a previous run died after the
@@ -66,9 +56,6 @@ if s.count(block) != 1:
     sys.exit("test.sh: exclude_meta block in %s does not match the expected exact form" % p)
 idx = s.index(block)
 rest = s[idx + len(block):]
-# Everything under exclude_meta ends at the next top-level key. Skipping only
-# the first trailing line lets blank or comment lines hide later indented
-# entries, so scan every line until one starts at column zero.
 for line in rest.split("\n"):
     if line == "" or line.lstrip().startswith("#"):
         continue
@@ -87,36 +74,39 @@ if [ -f "$TEST_ENV" ]; then
     set +a
 fi
 
-overall=0
 strip_ansi() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g'; }
 
-for suite in "${SUITES[@]}"; do
+run_one() {
+    local label="$1"
+    shift
     echo "=================================================================="
-    echo "  suite: $suite"
+    echo "  $label"
     echo "=================================================================="
-    # The runner exits nonzero on failing suites; the capture must not abort
-    # the script under set -e/pipefail before the output is echoed.
-    out="$(cd "$TEST_DIR" && "$WIPPY" test ${WIPPY_TEST_ARGS:-} test "$suite" 2>&1 | strip_ansi)" || true
+    local out
+    out="$(cd "$TEST_DIR" && "$WIPPY" test ${WIPPY_TEST_ARGS:-} "$@" 2>&1 | strip_ansi)" || true
     echo "$out"
 
-    # The runner ends with an uppercase banner line ("  PASSED ..." / "  FAILED
-    # ...") that is authoritative. Match it case-sensitively and anchored so
-    # neither test names containing "failed" nor in-progress "34/77" frames are
-    # mistaken for a result.
-    fail=0
-    # Here-strings, not pipes: grep -q exits on the first match, and under
-    # pipefail the writer's SIGPIPE would turn a match into a failure.
+    local fail=0
     if grep -qi "no tests found" <<<"$out"; then fail=1; fi
     if grep -qE "^[[:space:]]*FAILED([[:space:]]|$)" <<<"$out"; then fail=1; fi
     if ! grep -qE "^[[:space:]]*PASSED([[:space:]]|$)" <<<"$out"; then fail=1; fi
 
     if [ "$fail" -ne 0 ]; then
-        echo ">> $suite: FAILED"
-        overall=1
-    else
-        echo ">> $suite: PASSED"
+        echo ">> $label: FAILED"
+        return 1
     fi
-done
+    echo ">> $label: PASSED"
+    return 0
+}
+
+overall=0
+if [ $# -eq 0 ]; then
+    run_one "all discovered suites" || overall=1
+else
+    for filter in "$@"; do
+        run_one "filter: $filter" "$filter" || overall=1
+    done
+fi
 
 echo "=================================================================="
 if [ "$overall" -ne 0 ]; then
