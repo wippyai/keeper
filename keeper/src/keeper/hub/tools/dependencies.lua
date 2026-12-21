@@ -27,20 +27,39 @@ local function compact_dependency(dep: any)
     return out
 end
 
-local function compact_suggestions(rows: any)
-    if type(rows) ~= "table" or #rows == 0 then return nil end
+local function value_key(value: any): string
+    local kind = type(value)
+    if kind ~= "table" then return kind .. ":" .. tostring(value) end
+    local keys: { any } = {}
+    for k in pairs(value) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts: { string } = {}
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = value_key(k) .. "=" .. value_key(value[k])
+    end
+    return "table:{" .. table.concat(parts, ",") .. "}"
+end
+
+local function compact_suggestions(rows: any): ({ unknown }?, number, boolean)
+    if type(rows) ~= "table" or #rows == 0 then return nil, 0, false end
     local out: { unknown } = {}
     local seen: { [string]: boolean } = {}
+    local total = 0
     for _, row in ipairs(rows) do
         local value = type(row) == "table" and row.value or row
-        local key = tostring(value)
-        if value ~= nil and value ~= "" and not seen[key] then
-            seen[key] = true
-            out[#out + 1] = value
-            if #out >= MAX_SUGGESTIONS then break end
+        if value ~= nil and value ~= "" then
+            local key = value_key(value)
+            if not seen[key] then
+                seen[key] = true
+                total = total + 1
+                if #out < MAX_SUGGESTIONS then
+                    out[#out + 1] = value
+                end
+            end
         end
     end
-    return #out > 0 and out or nil
+    if #out == 0 then return nil, 0, false end
+    return out, total, total > #out
 end
 
 local function resolution_version_map(native_plan: any): { [string]: string }
@@ -101,16 +120,23 @@ end
 local function compact_missing_requirements(plan_list: { any })
     local out: { any } = {}
     local seen: { [string]: boolean } = {}
+    local seen_total: { [string]: boolean } = {}
     local total = 0
+    local function is_invalid_source(source: any): boolean
+        return type(source) == "string" and source:sub(-8) == "_invalid"
+    end
     for _, plan in ipairs(plan_list) do
         if type(plan) == "table" then
             local reqs = plan.requirements
             if type(reqs) == "table" then
-                total = total + #reqs
                 for _, row in ipairs(reqs) do
-                    if type(row) == "table" and (row.missing == true or row.invalid == true) then
+                    if type(row) == "table" then
                         local id = tostring(row.parameter_name or row.full_id or row.name or "")
-                        if id ~= "" and not seen[id] then
+                        if id ~= "" and not seen_total[id] then
+                            seen_total[id] = true
+                            total = total + 1
+                        end
+                        if (row.missing == true or row.invalid == true) and id ~= "" and not seen[id] then
                             seen[id] = true
                             local item: { [string]: unknown } = {
                                 name = id,
@@ -125,11 +151,29 @@ local function compact_missing_requirements(plan_list: { any })
                             if type(row.expected_type) == "string" and row.expected_type ~= "" then
                                 item.expected_type = row.expected_type
                             end
-                            if row.invalid == true and type(row.invalid_reason) == "string" and row.invalid_reason ~= "" then
-                                item.invalid_reason = row.invalid_reason
+                            if row.required == false then
+                                item.required = false
                             end
-                            local suggestions = compact_suggestions(row.suggestions)
-                            if suggestions then item.suggestions = suggestions end
+                            if row.default ~= nil and row.default ~= "" then
+                                item.default = row.default
+                            end
+                            if row.value_source == "conflict" or is_invalid_source(row.value_source) then
+                                item.value_source = row.value_source
+                            end
+                            if row.invalid == true then
+                                if row.value ~= nil then item.value = row.value end
+                                if type(row.invalid_reason) == "string" and row.invalid_reason ~= "" then
+                                    item.invalid_reason = row.invalid_reason
+                                end
+                            end
+                            local suggestions, suggestions_total, truncated = compact_suggestions(row.suggestions)
+                            if suggestions then
+                                item.suggestions = suggestions
+                                if truncated then
+                                    item.suggestions_total = suggestions_total
+                                    item.suggestions_truncated = true
+                                end
+                            end
                             out[#out + 1] = item
                         end
                     end
@@ -187,7 +231,28 @@ local function compact_migration_run(run: any)
         entry_ids = run.entry_ids or {},
     }
     if run.dry_run ~= nil then out.dry_run = run.dry_run end
+    if run.result ~= nil then out.result = run.result end
     return out
+end
+
+local function compact_bootloaders(run: any)
+    if type(run) ~= "table" then return nil end
+    local out: { [string]: unknown } = {
+        count = run.count or 0,
+    }
+    if type(run.modules) == "table" then out.modules = run.modules end
+    if type(run.entry_ids) == "table" then out.entry_ids = run.entry_ids end
+    return out
+end
+
+local function batch_applicable(raw: any): boolean
+    if type(raw.applicable) == "boolean" then return raw.applicable end
+    if type(raw.plans) == "table" then
+        for _, plan in ipairs(raw.plans) do
+            if type(plan) == "table" and plan.applicable == false then return false end
+        end
+    end
+    return true
 end
 
 local function shape_plan(raw: any)
@@ -230,26 +295,32 @@ local function shape_plan(raw: any)
         out.plan_digest = raw.native_plan.digest
     end
     if type(raw.native_resolution_error) == "table" then
-        out.native_resolution_error = {
+        local err_out: { [string]: unknown } = {
             kind = raw.native_resolution_error.kind,
             message = raw.native_resolution_error.message,
         }
+        if raw.native_resolution_error.details ~= nil then
+            err_out.details = raw.native_resolution_error.details
+        end
+        out.native_resolution_error = err_out
     end
     return out
 end
 
 local function shape_install(raw: any)
     if type(raw) ~= "table" then return raw end
-    local plan_source = raw.plan or (type(raw.plans) == "table" and {
-        plans = raw.plans,
-        applicable = true,
-        migration_policy = raw.migration_policy,
-    } or nil)
-    local plan_list = raw.plan and { raw.plan } or (type(raw.plans) == "table" and raw.plans or {})
-    local native_plan = type(raw.plan) == "table" and raw.plan.native_plan or nil
+    local native_plan = raw.native_plan or (type(raw.plan) == "table" and raw.plan.native_plan or nil)
     if not native_plan and type(raw.plans) == "table" and type(raw.plans[1]) == "table" then
         native_plan = raw.plans[1].native_plan
     end
+    local plan_source = raw.plan or (type(raw.plans) == "table" and {
+        plans = raw.plans,
+        applicable = batch_applicable(raw),
+        migration_policy = raw.migration_policy,
+        native_plan = native_plan,
+        native_resolution_error = raw.native_resolution_error,
+    } or nil)
+    local plan_list = raw.plan and { raw.plan } or (type(raw.plans) == "table" and raw.plans or {})
 
     if raw.dry_run == true then
         local out: { [string]: unknown }
@@ -295,9 +366,18 @@ local function shape_install(raw: any)
         out.dependencies = deps_list
     end
     if raw.operation_id ~= nil then out.operation_id = raw.operation_id end
+    if type(native_plan) == "table" and type(native_plan.digest) == "string" then
+        out.plan_digest = native_plan.digest
+    end
+    if raw.baseline_version ~= nil then out.baseline_version = raw.baseline_version end
+    if type(raw.apply) == "table" and raw.apply.version ~= nil then
+        out.applied_version = raw.apply.version
+    end
     if raw.migration_policy ~= nil then out.migration_policy = raw.migration_policy end
     local migrations = compact_migration_run(raw.migrations)
     if migrations then out.migrations = migrations end
+    local bootloaders = compact_bootloaders(raw.bootloaders)
+    if bootloaders then out.bootloaders = bootloaders end
     if raw.warnings ~= nil then out.warnings = raw.warnings end
     if raw.execution ~= nil then out.execution = raw.execution end
     return out
@@ -311,6 +391,10 @@ local function shape_uninstall(raw: any)
     if raw.applicable ~= nil then out.applicable = raw.applicable end
     if raw.blocked ~= nil then out.blocked = raw.blocked end
     if raw.operation_id ~= nil then out.operation_id = raw.operation_id end
+    if raw.baseline_version ~= nil then out.baseline_version = raw.baseline_version end
+    if type(raw.apply) == "table" and raw.apply.version ~= nil then
+        out.applied_version = raw.apply.version
+    end
     if raw.migration_policy ~= nil then out.migration_policy = raw.migration_policy end
     if type(raw.preview) == "table" then
         local function project(rows: any, include_used_by: boolean)
@@ -344,11 +428,14 @@ local function shape_uninstall(raw: any)
         local list: { any } = {}
         for _, row in ipairs(type(rows) == "table" and rows or {}) do
             if type(row) == "table" then
-                list[#list + 1] = {
+                local item: { [string]: unknown } = {
                     id = row.id,
                     module = row.module,
                     status = row.status,
                 }
+                if row.target_db ~= nil then item.target_db = row.target_db end
+                if row.timestamp ~= nil then item.timestamp = row.timestamp end
+                list[#list + 1] = item
             end
         end
         out.migrations = list
