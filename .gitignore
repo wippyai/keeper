@@ -2,6 +2,7 @@
 .wippy/
 .wippy.yaml
 !keeper/test/.wippy.yaml
+!usage/test/.wippy.yaml
 .env
 .env.*
 *.sqlite

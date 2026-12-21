@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+workspace:
+  replacements:
+    keeper/usage: ..
+profiles:
+  postgres:
+    override:
+      "app:db:kind": db.sql.postgres
+      "app:db:host": 127.0.0.1
+      "app:db:port": 5432
+      "app:db:database": usage_test
+      "app:db:username": usage_test
+      "app:db:password": usage_test
+      "app:db:options.sslmode": disable

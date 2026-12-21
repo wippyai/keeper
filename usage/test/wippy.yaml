@@ -1,0 +1,5 @@
+organization: keeper
+module: usage-tests
+type: application
+description: Test application for the Keeper usage module
+license: MPL-2.0
