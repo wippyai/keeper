@@ -5,6 +5,7 @@ local gov_consts = require("gov_consts")
 local ownership = require("ownership")
 local native_preview = require("native_preview")
 local consumer_uses = require("consumer_uses")
+local plan_guard = require("plan_guard")
 
 type ServiceError = unknown
 type Parameter = { name: string, value: any }
@@ -3051,6 +3052,8 @@ function Planner:plan_batch(args)
         end
     end
     result.native_plan = {digest = native.digest, resolution = native.resolution}
+    local planned_resolution = plan_guard.from_resolution(native.resolution)
+    if planned_resolution then result.install_payload.planned_resolution = planned_resolution end
     local selection, selection_err = self:batch_migration_selection(result.plans)
     if not selection then return nil, selection_err end
     result.migration_selection = selection
@@ -3119,6 +3122,9 @@ function Planner:plan_single_deployment(args)
     plan.applicable = batch.applicable
     plan.install_payload = shallow_copy(plan.install_payload)
     plan.install_payload.requirement_bindings = args.requirement_bindings or {}
+    if batch.install_payload and batch.install_payload.planned_resolution then
+        plan.install_payload.planned_resolution = batch.install_payload.planned_resolution
+    end
     plan.retained_dependencies = {}
     plan.requirements = shallow_copy(plan.requirements)
     plan.parameter_values = shallow_copy(plan.parameter_values)
@@ -3260,6 +3266,20 @@ function Planner:plan_install(args)
     local bindings, bindings_err = self:plan_binding_dependencies(req_plan.requirements, entry)
     if not bindings then return nil, bindings_err end
 
+    local planned_resolution = not self.batch_entries and native_plan
+        and plan_guard.from_resolution(native_plan.resolution) or nil
+    local install_payload: { [string]: any } = {
+        id = entry.id,
+        namespace = M.dependency_summary(entry).namespace,
+        component = data.component,
+        version = data.version,
+        meta = deep_copy(planned_args.meta),
+        parameters = req_plan.install_parameters,
+        requirement_bindings = reviewed,
+        migration_policy = M.migration_policy_for(planned_args),
+    }
+    if planned_resolution then install_payload.planned_resolution = planned_resolution end
+
     return {
         dependency = M.dependency_summary(entry),
         native_plan = native_plan and {digest = native_plan.digest, resolution = native_plan.resolution} or nil,
@@ -3274,16 +3294,7 @@ function Planner:plan_install(args)
         recommended_parameters = req_plan.parameters,
         binding_dependencies = bindings,
         migration_policy = M.migration_policy_for(planned_args),
-        install_payload = {
-            id = entry.id,
-            namespace = M.dependency_summary(entry).namespace,
-            component = data.component,
-            version = data.version,
-            meta = deep_copy(planned_args.meta),
-            parameters = req_plan.install_parameters,
-            requirement_bindings = reviewed,
-            migration_policy = M.migration_policy_for(planned_args),
-        },
+        install_payload = install_payload,
     }, nil
 end
 

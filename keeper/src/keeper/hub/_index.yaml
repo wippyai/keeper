@@ -26,6 +26,13 @@ entries:
       comment: Compatibility check for declared consumer uses in Hub installs.
     source: file://consumer_uses.lua
 
+  - name: plan_guard
+    kind: library.lua
+    meta:
+      private: true
+      comment: Confirmed module resolution comparison and ApplyPlan drift classification for Hub installs.
+    source: file://plan_guard.lua
+
   # keeper.hub:planner
   - name: planner
     kind: library.lua
@@ -41,6 +48,7 @@ entries:
       ownership: keeper.hub:ownership
       native_preview: keeper.hub:native_preview
       consumer_uses: keeper.hub:consumer_uses
+      plan_guard: keeper.hub:plan_guard
 
   # keeper.hub:service
   - name: service
@@ -60,6 +68,7 @@ entries:
       bootloader_registry: wippy.bootloader:bootloader_registry
       gov_consts: keeper.gov:consts
       consumer_uses: keeper.hub:consumer_uses
+      plan_guard: keeper.hub:plan_guard
       governance: keeper.state.publish:governance
       materialize: keeper.state.persist:materialize
       planner: keeper.hub:planner
