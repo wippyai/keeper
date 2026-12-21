@@ -92,14 +92,14 @@ local function run(args: SyncArgs, deps)
     local state_ops_mod = (deps.state_ops or state_ops) :: any
     local materialize_mod = (deps.materialize or materialize) :: any
 
-    log:info("Registry changeset sync worker starting", {
+    log:debug("Registry changeset sync worker starting", {
         changeset_count = args.changeset and #args.changeset or 0,
         version = args.version,
         is_version_operation = args.is_version_operation
     })
 
     if not args.changeset or #args.changeset == 0 then
-        log:info("No changes to sync")
+        log:debug("No changes to sync")
         return {
             success = true,
             changes_made = false,
@@ -108,7 +108,7 @@ local function run(args: SyncArgs, deps)
     end
 
     if M.requires_reconciliation(args.changeset) then
-        log:info("Dependency directive changed; running full state reconciliation", {
+        log:debug("Dependency directive changed; running full state reconciliation", {
             changeset_count = #args.changeset,
             version = args.version,
         })
@@ -128,7 +128,7 @@ local function run(args: SyncArgs, deps)
         return result
     end
 
-    log:info("Converting changeset to state commands", {
+    log:debug("Converting changeset to state commands", {
         changeset_count = #args.changeset
     })
 
@@ -150,7 +150,7 @@ local function run(args: SyncArgs, deps)
     end
 
     if #commands == 0 then
-        log:info("No commands generated from changeset")
+        log:debug("No commands generated from changeset")
         return {
             success = true,
             changes_made = false,
@@ -158,7 +158,7 @@ local function run(args: SyncArgs, deps)
         }
     end
 
-    log:info("Applying commands to state database", {
+    log:debug("Applying commands to state database", {
         command_count = #commands
     })
 
@@ -171,7 +171,7 @@ local function run(args: SyncArgs, deps)
         }
     end
 
-    log:info("Changeset synced successfully", {
+    log:debug("Changeset synced successfully", {
         command_count = #commands,
         changes_made = result.changes_made,
         version = args.version

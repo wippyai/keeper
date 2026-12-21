@@ -361,7 +361,7 @@ local handlers = {
                 duration_ms = now and (now:unix() - (tonumber(operation.start_time) or 0)) * 1000 or 0
             })
 
-            op_log:info("Worker completed")
+            op_log:debug("Worker completed")
 
             local result = nil
             local error_message = nil
@@ -439,7 +439,7 @@ local handlers = {
 
             -- Handle changeset completion (direct or from upload)
             if operation.stage == "changeset" then
-                op_log:info("Changeset worker completed")
+                op_log:debug("Changeset worker completed")
 
                 local upload_result = operation.upload_result or {}
                 local response = {

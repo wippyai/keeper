@@ -613,7 +613,7 @@ local function run(args, overrides)
     result.before_apply_warnings = nil
     if #warnings > 0 then result.warnings = warnings end
 
-    log:info("Completed changeset process", {
+    log:debug("Completed changeset process", {
         success = result.success,
         request_id = request_id,
         user_id = user_id

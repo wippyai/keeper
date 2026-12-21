@@ -49,7 +49,7 @@ end
 local build_branch_commands = M.build_branch_commands
 
 local function run(args)
-    log:info("Branch sync worker starting", {
+    log:debug("Branch sync worker starting", {
         branch = args.branch,
         entry_count = args.entry_ids and #args.entry_ids or 0
     })
@@ -60,7 +60,7 @@ local function run(args)
         return { success = false, error = verr }
     end
 
-    log:info("Getting registry snapshot")
+    log:debug("Getting registry snapshot")
     local snapshot, err = registry.snapshot()
     if err then
         log:error("Failed to get registry snapshot", { error = err })
@@ -72,7 +72,7 @@ local function run(args)
 
     local entries = snapshot:entries()
 
-    log:info("Materializing entries for branch", {
+    log:debug("Materializing entries for branch", {
         branch = args.branch,
         total_entries = #entries
     })
@@ -95,7 +95,7 @@ local function run(args)
     end
 
     if #commands == 0 then
-        log:info("No commands to execute for branch sync")
+        log:debug("No commands to execute for branch sync")
         return {
             success = true,
             changes_made = false,
@@ -103,7 +103,7 @@ local function run(args)
         }
     end
 
-    log:info("Executing commands for branch sync", {
+    log:debug("Executing commands for branch sync", {
         command_count = #commands,
         branch = args.branch
     })
@@ -117,7 +117,7 @@ local function run(args)
         }
     end
 
-    log:info("Branch sync completed successfully", {
+    log:debug("Branch sync completed successfully", {
         branch = args.branch,
         command_count = #commands
     })

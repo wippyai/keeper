@@ -75,7 +75,7 @@ local function spawn_reconciliation(state)
     end
 
     state.database_ready = false
-    log:info("Spawning reconciliation worker", { version = state.pending_version })
+    log:debug("Spawning reconciliation worker", { version = state.pending_version })
     local pid, err = process.spawn_monitored("keeper.state.service:reconcile", consts.PROCESS_HOST)
     if not pid then
         log:error("Failed to spawn reconciliation worker", { error = err })
@@ -89,11 +89,11 @@ local function spawn_reconciliation(state)
     state.worker_responses = state.pending_responses
     state.pending_responses = {}
     state.pending_version = nil
-    log:info("Reconciliation worker spawned", { pid = pid })
+    log:debug("Reconciliation worker spawned", { pid = pid })
 end
 
 local function spawn_sync_worker(state, changeset: {RegistryChange}, version, is_version_operation)
-    log:info("Spawning sync worker", {
+    log:debug("Spawning sync worker", {
         changeset_count = #changeset,
         version = version,
         is_version_operation = is_version_operation
@@ -114,7 +114,7 @@ local function spawn_sync_worker(state, changeset: {RegistryChange}, version, is
     state.worker_responses = state.pending_responses
     state.pending_responses = {}
     state.pending_version = nil
-    log:info("Sync worker spawned", { pid = pid })
+    log:debug("Sync worker spawned", { pid = pid })
     return true
 end
 
@@ -139,7 +139,7 @@ local function handle_worker_exit(state, event)
         state.database_ready = true
         state.last_sync_version = result.version
         state.last_sync_time = time.now():format("RFC3339Nano")
-        log:info("Registry state synchronized", {
+        log:debug("Registry state synchronized", {
             version = result.version,
             changes_made = result.changes_made
         })
@@ -259,7 +259,7 @@ local function handle_sync_branch(state, from, payload)
         return
     end
 
-    log:info("Spawning sync_branch worker", {
+    log:debug("Spawning sync_branch worker", {
         branch = payload.branch,
         entry_count = #payload.entry_ids
     })
@@ -295,7 +295,7 @@ local function handle_registry_change(state, from, payload)
     local changeset: table = payload.changeset or {}
     local is_version_operation = payload.is_version_operation or false
 
-    log:info("Registry change notification", {
+    log:debug("Registry change notification", {
         version = version,
         changeset_count = #changeset,
         is_version_operation = is_version_operation
@@ -369,7 +369,7 @@ local function run()
 
     spawn_reconciliation(state)
 
-    log:info("Orchestrator initialized", {
+    log:debug("Orchestrator initialized", {
         registry_version = current_version:id(),
         database_ready = state.database_ready
     })
@@ -413,7 +413,7 @@ local function run()
             if event.kind == process.event.EXIT then
                 handle_worker_exit(state, event)
             elseif event.kind == process.event.CANCEL then
-                log:info("Cancellation requested, shutting down")
+                log:debug("Cancellation requested, shutting down")
 
                 if state.reconcile_worker_pid then
                     process.terminate(state.reconcile_worker_pid)
