@@ -3,6 +3,25 @@ local registry = require("registry")
 local gov_client = require("gov_client")
 local gov_consts = require("gov_consts")
 local fs = require("fs")
+local time = require("time")
+
+local function copy_value(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for k, v in pairs(value) do out[k] = copy_value(v) end
+    return out
+end
+
+local function wait_for_governance_ready(attempts)
+    local last_err = nil
+    for _ = 1, attempts do
+        local state, err = gov_client.get_state({}, "3s")
+        if state and not err then return state, nil end
+        last_err = err
+        time.sleep("250ms")
+    end
+    return nil, last_err
+end
 
 local function with_managed_namespaces(namespaces, fn)
     local before = gov_consts.get_managed_namespaces()
@@ -454,6 +473,159 @@ return { run = run }
                     test.eq(after, before + 1)
                     test.not_nil(created)
                     test.not_nil(companion)
+                end)
+            end)
+        end)
+
+        describe("self-replacement beyond default stop timeout", function()
+            local function slow_observer_entry()
+                return {
+                    id = "selfreplaceprobe:slow_observer",
+                    kind = "function.lua",
+                    meta = {
+                        type = "registry.observer",
+                        priority = 1,
+                    },
+                    data = {
+                        method = "run",
+                        modules = { "time" },
+                        source = [[
+local time = require("time")
+local function run(args)
+    for _, op in ipairs((args and args.changeset) or {}) do
+        if op.entry and op.entry.id == "selfreplaceprobe:slow_marker" and op.kind ~= "entry.delete" then
+            time.sleep("11s")
+            break
+        end
+    end
+    return { success = true }
+end
+return { run = run }
+]],
+                    },
+                }
+            end
+
+            it("survives a code update whose worker runs longer than 10s", function()
+                with_managed_namespaces({ "keeper.gov.service", "selfreplaceprobe" }, function()
+                    local original_central, get_err = registry.get("keeper.gov.service:central")
+                    test.is_nil(get_err)
+                    test.not_nil(original_central)
+
+                    local _, obs_err = gov_client.request_changes({
+                        { kind = "entry.create", entry = slow_observer_entry() },
+                    }, {}, "15s")
+                    test.is_nil(obs_err)
+
+                    local updated_central = copy_value(original_central)
+                    updated_central.data.source = tostring(updated_central.data.source) .. "\n-- code update probe\n"
+
+                    local update_res, update_err = gov_client.request_changes({
+                        { kind = "entry.update", entry = updated_central },
+                        {
+                            kind = "entry.create",
+                            entry = {
+                                id = "selfreplaceprobe:slow_marker",
+                                kind = "registry.entry",
+                                meta = {},
+                                data = { phase = "code" },
+                            },
+                        },
+                    }, {}, "30s")
+
+                    local state, ready_err = wait_for_governance_ready(20)
+                    local next_res, next_err = nil, nil
+                    if state then
+                        next_res, next_err = gov_client.request_changes({
+                            {
+                                kind = "entry.create",
+                                entry = {
+                                    id = "selfreplaceprobe:after_code",
+                                    kind = "registry.entry",
+                                    meta = {},
+                                    data = { ok = true },
+                                },
+                            },
+                        }, {}, "15s")
+                    end
+                    local after_entry = registry.get("selfreplaceprobe:after_code")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:after_code" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_marker" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_observer" } },
+                        { kind = "entry.update", entry = original_central },
+                    }, {}, "15s")
+
+                    test.is_nil(update_err)
+                    test.not_nil(update_res)
+                    test.is_nil(ready_err)
+                    test.not_nil(state)
+                    test.is_nil(next_err)
+                    test.not_nil(next_res)
+                    test.not_nil(after_entry)
+                end)
+            end)
+
+            it("survives a service entry replacement whose worker runs longer than 10s", function()
+                with_managed_namespaces({ "keeper.gov.service", "selfreplaceprobe" }, function()
+                    local original_service, get_err = registry.get("keeper.gov.service:central.service")
+                    test.is_nil(get_err)
+                    test.not_nil(original_service)
+
+                    local _, obs_err = gov_client.request_changes({
+                        { kind = "entry.create", entry = slow_observer_entry() },
+                    }, {}, "15s")
+                    test.is_nil(obs_err)
+
+                    local updated_service = copy_value(original_service)
+                    updated_service.data.lifecycle = updated_service.data.lifecycle or {}
+                    updated_service.data.lifecycle.stable_threshold = "6s"
+
+                    local update_res, update_err = gov_client.request_changes({
+                        { kind = "entry.update", entry = updated_service },
+                        {
+                            kind = "entry.create",
+                            entry = {
+                                id = "selfreplaceprobe:slow_marker",
+                                kind = "registry.entry",
+                                meta = {},
+                                data = { phase = "service" },
+                            },
+                        },
+                    }, {}, "30s")
+
+                    local state, ready_err = wait_for_governance_ready(20)
+                    local next_res, next_err = nil, nil
+                    if state then
+                        next_res, next_err = gov_client.request_changes({
+                            {
+                                kind = "entry.create",
+                                entry = {
+                                    id = "selfreplaceprobe:after_service",
+                                    kind = "registry.entry",
+                                    meta = {},
+                                    data = { ok = true },
+                                },
+                            },
+                        }, {}, "15s")
+                    end
+                    local after_entry = registry.get("selfreplaceprobe:after_service")
+
+                    gov_client.request_changes({
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:after_service" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_marker" } },
+                        { kind = "entry.delete", entry = { id = "selfreplaceprobe:slow_observer" } },
+                        { kind = "entry.update", entry = original_service },
+                    }, {}, "15s")
+
+                    test.is_nil(update_err)
+                    test.not_nil(update_res)
+                    test.is_nil(ready_err)
+                    test.not_nil(state)
+                    test.is_nil(next_err)
+                    test.not_nil(next_res)
+                    test.not_nil(after_entry)
                 end)
             end)
         end)

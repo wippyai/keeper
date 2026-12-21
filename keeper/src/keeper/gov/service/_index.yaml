@@ -31,6 +31,7 @@ entries:
       depends_on:
         - keeper.gov:processes
       auto_start: true
+      stop_timeout: 10m
       security:
         actor:
           id: registry.governance
@@ -192,6 +193,7 @@ entries:
     modules:
       - registry
       - fs
+      - time
     imports:
       gov_client: keeper.gov:client
       gov_consts: keeper.gov:consts
