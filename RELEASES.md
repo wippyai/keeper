@@ -1,5 +1,10 @@
 # Release Notes
 
+## keeper/keeper 0.5.134
+
+When planned imports do not resolve, the Hub refusal names the module, the
+entry and the import that could not be resolved.
+
 ## keeper/keeper 0.5.133
 
 The Hub dependency listing (Modules screen, `/keeper/hub/dependencies` and the
