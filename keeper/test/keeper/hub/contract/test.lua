@@ -42,6 +42,14 @@ local fixture_planner = {new = function(deps)
     return planner.new(deps)
 end}
 
+local function svc_call(action, payload)
+    local svc = service.new({planner = fixture_planner}) :: any
+    if action == "plan" then return svc:plan_install(payload) end
+    if action == "install" then return svc:install(payload, {actor_id = ACTOR}) end
+    if action == "uninstall" then return svc:uninstall(payload, {actor_id = ACTOR}) end
+    error("unknown contract action: " .. tostring(action))
+end
+
 local function mcp(action, payload)
     local input = {action = action}
     for key, value in pairs(payload) do input[key] = value end
@@ -49,7 +57,10 @@ local function mcp(action, payload)
     return dependencies._handle(input, {
         actor_id = ACTOR,
         planner = {plan_install = function(args) return svc:plan_install(args) end},
-        hub_service = {install = function(args, opts) return svc:install(args, opts) end},
+        hub_service = {
+            install = function(args, opts) return svc:install(args, opts) end,
+            uninstall = function(args, opts) return svc:uninstall(args, opts) end,
+        },
     })
 end
 
@@ -156,17 +167,17 @@ local function define_tests()
         for _, transitive in ipairs({false, true}) do
             for _, batch in ipairs({false, true}) do
                 it("replays and commits " .. (transitive and "transitive" or "direct")
-                    .. (batch and " batch" or " single") .. " bindings through the dependency tool", function()
+                    .. (batch and " batch" or " single") .. " bindings through the planner and service", function()
                     local input = item(transitive and PARENT or CHILD)
                     local request = batch and {dependencies = {input}} or input
-                    local missing = ok(mcp("plan", request))
+                    local missing = ok(svc_call("plan", request))
                     test.is_false(missing.applicable)
                     test.is_true(row_at(batch and missing.plans[1] or missing, "server").missing)
-                    local unreviewed, unreviewed_err = mcp("install", request)
+                    local unreviewed, unreviewed_err = svc_call("install", request)
                     test.is_nil(unreviewed)
                     test.not_nil(unreviewed_err)
                     input.requirement_bindings = bindings()
-                    local plan = ok(mcp("plan", request))
+                    local plan = ok(svc_call("plan", request))
                     test.is_true(plan.applicable)
                     local root = batch and plan.plans[1] or plan
                     test.eq(row_at(root, "mode").value_source, "default")
@@ -176,8 +187,8 @@ local function define_tests()
                     test.eq(json.encode(row_at(root, "settings").value), "{}")
                     test.eq(json.encode(row_at(root, "items").value), "[]")
                     test.eq(root.install_payload.meta.title, input.meta.title)
-                    assert_replay(request, plan, mcp)
-                    ok(mcp("install", plan.install_payload))
+                    assert_replay(request, plan, svc_call)
+                    ok(svc_call("install", plan.install_payload))
                     assert_commit(root, transitive)
                     test.eq(ok(registry.get(input.id)).meta.title, input.meta.title)
                 end)
@@ -188,20 +199,20 @@ local function define_tests()
             local request = item(PARENT)
             request.requirement_bindings = bindings()
             table.remove(request.requirement_bindings, 1)
-            local missing = ok(mcp("plan", request))
+            local missing = ok(svc_call("plan", request))
             test.is_false(missing.applicable)
             local server = row_at(missing, "server")
             test.is_true(server.missing)
             test.eq(server.suggestions[1].value, SELECTED)
             test.eq(server.suggestions[1].source, "existing_short")
             test.eq(server.suggestions[1].dependency_id, ROOT .. "profile")
-            local result, err = mcp("install", request)
+            local result, err = svc_call("install", request)
             test.is_nil(result)
             test.not_nil(err)
             local uninstalled = registry.get(PREFIX .. "resolved")
             test.is_nil(uninstalled)
             table.insert(request.requirement_bindings, {name = server.parameter_name, value = server.suggestions[1].value})
-            local plan = ok(mcp("plan", request))
+            local plan = ok(svc_call("plan", request))
             test.is_true(plan.applicable)
             local suggested = {
                 control_router = "app:api", future = PREFIX .. "resolved", scope = "app.security:admin",
@@ -217,7 +228,7 @@ local function define_tests()
                     test.is_true(suggestion.source ~= "existing_short", name)
                 end
             end
-            ok(mcp("install", plan.install_payload))
+            ok(svc_call("install", plan.install_payload))
             assert_commit(plan, true)
         end)
 
@@ -227,14 +238,14 @@ local function define_tests()
                 parent.requirement_bindings = {{name = PREFIX .. "server", value = "losing-parent-value"}}
                 child.parameters = bindings()
                 local request = {dependencies = parent_first and {parent, child} or {child, parent}}
-                local plan = ok(mcp("plan", request))
+                local plan = ok(svc_call("plan", request))
                 test.is_true(plan.applicable)
                 local parent_plan, child_plan = plan.plans[1], plan.plans[2]
                 if not parent_first then parent_plan, child_plan = child_plan, parent_plan end
                 test.is_nil(row_at(parent_plan, "server"))
                 test.eq(row_at(child_plan, "server").value, SELECTED)
-                assert_replay(request, plan, mcp)
-                ok(mcp("install", plan.install_payload))
+                assert_replay(request, plan, svc_call)
+                ok(svc_call("install", plan.install_payload))
                 assert_commit(child_plan, false)
             end)
         end
@@ -245,7 +256,7 @@ local function define_tests()
                 -- that installed version and its declarations without a Hub account.
                 local input = item(CHILD)
                 input.parameters = bindings()
-                ok(mcp("install", input))
+                ok(svc_call("install", input))
                 local token, actor, scope = authenticate()
                 local function request(action, payload) return http(token, action, payload) end
                 local update = item(CHILD)
@@ -277,9 +288,86 @@ local function define_tests()
                 local tool_args = {action = "plan"}
                 for key, value in pairs(plan.install_payload) do tool_args[key] = value end
                 local replay = ok(tool:call("keeper.hub.tools:dependencies", tool_args))
-                assert_equal(replay.install_payload, plan.install_payload, "MCP and HTTP return the same reviewed payload")
+                test.is_true(replay.applicable)
+                test.not_nil(replay.plan_digest)
+                test.is_nil(replay.native_plan)
+                test.is_nil(replay.install_payload)
+                test.eq(#replay.missing_requirements, 0)
+                test.eq(replay.modules[1].module, CHILD)
+                test.eq(replay.modules[1].old_version, "1.0.0")
+                test.eq(replay.modules[1].new_version, "1.0.0")
+                test.eq(replay.modules[1].action, "keep")
+                test.is_true(#json.encode(replay) < 4096)
             end)
         end
+
+        it("measures and bounds hub_dependencies plan and dry_run answer sizes against the real runtime", function()
+            local request = item(PARENT)
+            local missing_out = ok(mcp("plan", request))
+            test.is_false(missing_out.applicable)
+            test.is_true(#missing_out.missing_requirements >= 1)
+            local found_server = false
+            for _, row in ipairs(missing_out.missing_requirements) do
+                if row.name == PREFIX .. "server" then
+                    found_server = true
+                    test.eq(row.module, CHILD)
+                end
+            end
+            test.is_true(found_server, "missing_requirements includes the unbound server requirement")
+
+            request.requirement_bindings = bindings()
+            local plan_out = ok(mcp("plan", request))
+            local dry_out = ok(mcp("install", {
+                component = request.component,
+                id = request.id,
+                version = request.version,
+                migration_policy = request.migration_policy,
+                requirement_bindings = request.requirement_bindings,
+                dry_run = true,
+            }))
+            local function breakdown(tbl)
+                local parts = {}
+                for k, v in pairs(tbl) do
+                    parts[#parts + 1] = k .. "=" .. tostring(#json.encode(v))
+                end
+                table.sort(parts)
+                return table.concat(parts, ", ")
+            end
+            local plan_bytes = #json.encode(plan_out)
+            local dry_bytes = #json.encode(dry_out)
+            test.is_nil(plan_out.native_plan, "plan omits native_plan (total=" .. tostring(plan_bytes) .. ": " .. breakdown(plan_out) .. ")")
+            test.is_nil(plan_out.graph, "plan omits graph")
+            test.is_nil(plan_out.requirements, "plan omits raw requirements")
+            test.is_nil(plan_out.install_payload, "plan omits install_payload")
+            test.is_true(plan_out.applicable, "plan reports applicable")
+            test.is_true(type(plan_out.modules) == "table" and #plan_out.modules >= 2, "plan lists resolved modules")
+            test.eq(plan_out.modules[1].module, PARENT)
+            test.is_nil(plan_out.modules[1].old_version)
+            test.eq(plan_out.modules[1].new_version, "1.0.0")
+            test.eq(plan_out.modules[1].action, "install")
+            test.is_nil(dry_out.plan, "dry_run omits embedded plan (total=" .. tostring(dry_bytes) .. ": " .. breakdown(dry_out) .. ")")
+            test.is_true(dry_out.dry_run, "dry_run flag is set")
+            test.is_true(dry_out.applicable, "dry_run reports applicable")
+            test.is_true(plan_bytes < 4096, "real-runtime compact plan fits under 4 KB, got " .. tostring(plan_bytes))
+            test.is_true(dry_bytes < 4096, "real-runtime compact dry_run fits under 4 KB, got " .. tostring(dry_bytes))
+
+            local installed_out = ok(mcp("install", request))
+            test.is_nil(installed_out.plan, "real install omits embedded plan")
+            test.is_nil(installed_out.patches, "real install omits raw patches")
+            test.is_true(#json.encode(installed_out) < 4096, "real install answer fits under 4 KB")
+
+            local uninstall_dry = ok(mcp("uninstall", {
+                id = request.id,
+                component = request.component,
+                migration_policy = "leave",
+                dry_run = true,
+            }))
+            test.is_true(uninstall_dry.dry_run)
+            test.is_true(uninstall_dry.applicable)
+            test.is_nil(uninstall_dry.plan, "uninstall dry_run omits raw plan")
+            test.is_nil(uninstall_dry.patches, "uninstall dry_run omits raw patches")
+            test.is_true(#json.encode(uninstall_dry) < 4096, "uninstall dry_run fits under 4 KB")
+        end)
     end)
 end
 
