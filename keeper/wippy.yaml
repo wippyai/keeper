@@ -1,7 +1,7 @@
 organization: keeper
 module: keeper
 version: 0.5.136
-description: Keeper control plane for Wippy development, governance, agents, tasks, MCP, and runtime operations
+description: "See how the workspace runs, read its logs and manage its modules."
 license: MPL-2.0
 repository: https://github.com/wippyai/keeper
 homepage: https://wippy.ai
