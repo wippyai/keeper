@@ -1,5 +1,21 @@
 # Release Notes
 
+## keeper/keeper 0.5.139
+
+Keeper's pages and API use one administrator check: an active account in the
+group named by `keeper:admin_scope`. If your application uses another
+administrator group, set `keeper:admin_scope` to it before you update. Other
+users keep the pages of their own sessions and workflow runs.
+
+An application without the `app_users` tables of the user module cannot open
+Keeper's administrator pages.
+
+The Agents page opens again when an agent declares its class as one word.
+
+A Keeper MCP token works only while its owner is an administrator.
+
+The Changes page now loads plugin panels, and says so if they cannot be loaded.
+
 ## keeper/keeper 0.5.138
 
 Module readmes and chat text render as standard Markdown, and every install and uninstall takes the same install lock.

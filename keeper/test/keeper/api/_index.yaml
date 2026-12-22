@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: app.keeper_api
+
+entries:
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: keeper_api
+      comment: Every endpoint of Keeper's API answers administrators only
+    source: file://test.lua
+    method: define_tests
+    modules: [http_client, json, registry, security, sql]
+    imports:
+      test: wippy.test:test
+      api_test: keeper.tests:api_test
+    pool: {size: 1}
+
+  - name: allow
+    kind: security.policy
+    policy: {resources: '*', actions: '*', effect: allow}

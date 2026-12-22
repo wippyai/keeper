@@ -2,21 +2,15 @@
 -- Body: { mode: "ai" | "by_prefix" | "by_kind", depth?, model? }
 -- Returns: { groups: [{title, plain_summary, change_ids}] }
 local http = require("http")
-local security = require("security")
 local git_client = require("git_client")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
 
-    local actor = security.actor()
-    if not actor then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
+    if not admin_http.require_admin(res) then return end
 
     local cid = req:param("id")
     if not cid or cid == "" then

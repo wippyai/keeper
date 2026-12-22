@@ -1,6 +1,7 @@
 local http = require("http")
 local registry = require("registry")
 local time = require("time")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
@@ -8,6 +9,7 @@ local function handler()
     if not res or not req then
         return nil, "Failed to create HTTP context"
     end
+    if not admin_http.require_admin(res) then return end
 
     local options = { ["meta.type"] = "test" }
 

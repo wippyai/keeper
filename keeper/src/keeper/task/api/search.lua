@@ -1,10 +1,12 @@
 local http = require("http")
 local nodes_reader = require("nodes_reader")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
+    if not admin_http.require_admin(res) then return end
 
     local q = req:query("q")
     if not q or q == "" then

@@ -1,32 +1,17 @@
 local http = require("http")
 local json = require("json")
-local security = require("security")
 
 local token_store = require("mcp_tokens")
 local policy = require("mcp_policy")
-local auth = require("mcp_auth")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     local req = http.request()
 
-    local actor = security.actor()
-    if not actor then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
+    local actor = admin_http.require_admin(res)
+    if not actor then return end
     local issuer_id = actor:id()
-    local issuer_ok, issuer_err = auth.verify_admin_user(issuer_id)
-    if not issuer_ok then
-        local status, payload = auth.admin_failure(issuer_err)
-        if payload.error == "Admin required" then
-            payload.error = "MCP token issuance requires an active admin user"
-        end
-        res:set_status(status)
-        res:write_json(payload)
-        return
-    end
 
     local body = req:body()
     if not body or body == "" then
@@ -84,16 +69,6 @@ local function handler()
         if scope == "mcp.root" then wants_root = true end
     end
     if wants_root then
-        local admin_ok, admin_err = auth.verify_admin_user(issuer_id)
-        if not admin_ok then
-            local status, payload = auth.admin_failure(admin_err)
-            if payload.error == "Admin required" then
-                payload.error = "mcp.root tokens require the current actor to be an active admin"
-            end
-            res:set_status(status)
-            res:write_json(payload)
-            return
-        end
         scopes = { "mcp.root" }
         access_mode = "any"
         trait_filter = nil

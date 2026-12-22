@@ -14,8 +14,8 @@ entries:
     source: file://graph.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       state_reader: keeper.state.persist:reader
     method: handler
     
@@ -43,8 +43,8 @@ entries:
     source: file://search.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       state_reader: keeper.state.persist:reader
     method: handler
     pool:

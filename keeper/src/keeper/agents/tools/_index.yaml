@@ -125,6 +125,8 @@ entries:
     source: file://manager.lua
     modules:
       - registry
+    imports:
+      classes: keeper.agents:classes
     method: handler
 
   # keeper.agents.tools:delegate

@@ -1,0 +1,60 @@
+version: "1.0"
+namespace: app.gov_state
+entries:
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: gov_sync_state
+      comment: The sync state answers active administrators only
+    source: file://test.lua
+    method: define_tests
+    modules: [registry, json, http_client, sql, security]
+    imports:
+      test: wippy.test:test
+      api_test: keeper.tests:api_test
+    pool:
+      size: 1
+
+  - name: token_storage
+    kind: store.memory
+    lifecycle:
+      auto_start: true
+
+  - name: tokens
+    kind: security.token_store
+    store: token_storage
+
+  - name: router
+    kind: http.router
+    meta: {server: "app:gateway", comment: Signed-in callers without an endpoint firewall}
+    prefix: /gov-state
+    middleware: [token_auth]
+    options:
+      token_store: app.gov_state:tokens
+
+  - name: open_router
+    kind: http.router
+    meta: {server: "app:gateway", comment: Callers without a sign-in}
+    prefix: /gov-state-open
+
+  - name: allow
+    kind: security.policy
+    policy:
+      resources: '*'
+      actions: '*'
+      effect: allow
+
+  - name: state_endpoint
+    kind: http.endpoint
+    meta: {router: app.gov_state:router}
+    method: GET
+    func: keeper.gov.api:state
+    path: /state
+
+  - name: open_state_endpoint
+    kind: http.endpoint
+    meta: {router: app.gov_state:open_router}
+    method: GET
+    func: keeper.gov.api:state
+    path: /state

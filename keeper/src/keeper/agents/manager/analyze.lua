@@ -1,18 +1,9 @@
 local registry = require("registry")
+local classes = require("classes")
 
 local function as_array(v)
     if type(v) ~= "table" then return {} end
     return v
-end
-
-local function has_class(meta, name)
-    if not meta or not meta.class then return false end
-    if type(meta.class) == "string" then return meta.class == name end
-    if type(meta.class) ~= "table" then return false end
-    for _, c in ipairs(meta.class) do
-        if c == name then return true end
-    end
-    return false
 end
 
 local function is_capable(model_entry, capability)
@@ -37,7 +28,7 @@ local function resolve_model(model_id)
             ["meta.type"] = "llm.model",
         }) or {}
         for _, e in ipairs(matches) do
-            if has_class(e.meta, class_name) then
+            if classes.has(e.meta, class_name) then
                 return e
             end
         end
@@ -78,8 +69,8 @@ local function handler(params)
             title           = meta.title or "",
             comment         = meta.comment or "",
             icon            = meta.icon or "",
-            class           = meta.class or {},
-            is_visible      = has_class(meta, "public"),
+            class           = (classes.list(meta)),
+            is_visible      = classes.has(meta, "public"),
             model           = data.model or "",
             max_tokens      = data.max_tokens or 0,
             temperature     = data.temperature,

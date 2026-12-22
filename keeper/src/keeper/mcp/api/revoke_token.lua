@@ -1,27 +1,15 @@
 local http = require("http")
 local json = require("json")
-local security = require("security")
 
-local auth = require("mcp_auth")
 local token_store = require("mcp_tokens")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     local req = http.request()
 
-    local actor = security.actor()
-    if not actor then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
-    local admin_ok, admin_err = auth.verify_admin_user(actor:id())
-    if not admin_ok then
-        local status, payload = auth.admin_failure(admin_err)
-        res:set_status(status)
-        res:write_json(payload)
-        return
-    end
+    local actor = admin_http.require_admin(res)
+    if not actor then return end
 
     local body = req:body()
     if not body or body == "" then

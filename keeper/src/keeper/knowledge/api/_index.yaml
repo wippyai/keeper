@@ -11,8 +11,8 @@ entries:
     source: file://create.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -36,8 +36,8 @@ entries:
     source: file://create_kb.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -61,8 +61,8 @@ entries:
     source: file://delete.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -86,8 +86,8 @@ entries:
     source: file://delete_kb.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -111,8 +111,8 @@ entries:
     source: file://embed.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       embedder: keeper.knowledge:embedder
     method: handler
     pool:
@@ -136,8 +136,8 @@ entries:
     source: file://get.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -161,8 +161,8 @@ entries:
     source: file://learn.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -186,8 +186,8 @@ entries:
     source: file://list.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -211,8 +211,8 @@ entries:
     source: file://list_kbs.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -236,8 +236,8 @@ entries:
     source: file://research.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -261,8 +261,8 @@ entries:
     source: file://search.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -286,8 +286,8 @@ entries:
     source: file://seed.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       seeder: keeper.knowledge:seeder
     method: handler
     pool:
@@ -311,8 +311,8 @@ entries:
     source: file://semantic_search.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -336,8 +336,8 @@ entries:
     source: file://stats.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:
@@ -382,8 +382,8 @@ entries:
     source: file://update.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       kb_service: keeper.knowledge.service:service
     method: handler
     pool:

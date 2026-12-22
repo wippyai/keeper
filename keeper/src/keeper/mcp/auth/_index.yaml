@@ -15,21 +15,33 @@ entries:
       - hash
       - sql
       - env
+      - logger
     imports:
       keeper_config: keeper:config
       mcp_authorize: keeper.mcp.auth:authorize
       mcp_consts: keeper.mcp:consts
       mcp_tokens: keeper.mcp.auth:tokens
     
+  # keeper.mcp.auth:admin_http
+  - name: admin_http
+    kind: library.lua
+    meta:
+      comment: Admin gate of Keeper's HTTP API; every endpoint calls it first
+    source: file://admin_http.lua
+    modules:
+      - http
+      - security
+    imports:
+      mcp_auth: keeper.mcp.auth:auth
+
   # keeper.mcp.auth:authorize
   - name: authorize
     kind: library.lua
     meta:
-      comment: Central MCP authorization policy — tool required scopes, root detection, token subject validation, and fail-closed filters
+      comment: Central MCP authorization policy — tool required scopes, root detection, and fail-closed filters
     source: file://authorize.lua
     modules:
       - registry
-      - sql
     imports:
       mcp_consts: keeper.mcp:consts
     

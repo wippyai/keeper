@@ -1,10 +1,12 @@
 local http = require("http")
 
 local registry_ops = require("registry_ops")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     if not res then return nil, "Failed to get HTTP response context" end
+    if not admin_http.require_admin(res) then return end
 
     local result, err = registry_ops.list_namespaces()
     if err then

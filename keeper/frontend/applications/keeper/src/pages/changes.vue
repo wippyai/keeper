@@ -143,9 +143,15 @@ function splitTarget(ch: ChangeEntry): { leaf: string; parent: string } {
 // Plugin discovery
 const plugins = ref<KeeperPlugin[]>([])
 const activePlugin = ref<KeeperPlugin | null>(null)
+const pluginError = ref<string | null>(null)
 
 async function loadPlugins() {
-  plugins.value = (await listPlugins(api)).filter(p => p.slot === 'changes.detail')
+  pluginError.value = null
+  try {
+    plugins.value = (await listPlugins(api)).filter(p => p.slot === 'changes.detail')
+  } catch (e: any) {
+    pluginError.value = `Plugin panels are not available: ${e?.response?.data?.error || e.message}`
+  }
 }
 
 const liveStates = new Set(['open', 'editing', 'review', 'accepted', 'rejected'])
@@ -498,6 +504,10 @@ function onSelect(cs: Changeset) {
     <div v-if="error" class="mx-5 mt-2 px-3 py-1.5 rounded text-[11px] flex items-center justify-between bg-danger-500/10 text-danger-500 border border-danger-500/10">
       <span>{{ error }}</span>
       <button @click="error = null" class="ml-2 opacity-60 hover:opacity-100">&times;</button>
+    </div>
+    <div v-if="pluginError" role="alert" class="mx-5 mt-2 px-3 py-1.5 rounded text-[11px] flex items-center justify-between bg-danger-500/10 text-danger-500 border border-danger-500/10">
+      <span>{{ pluginError }}</span>
+      <button @click="loadPlugins" class="ml-2 underline">Try again</button>
     </div>
 
     <!-- ======================== PENDING TAB ======================== -->

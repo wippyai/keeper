@@ -25,6 +25,20 @@ const evMuted = events.muted
 const errorCount = ref(0)
 const warnCount = ref(0)
 
+const accessNotice = ref('')
+// These pages read the signed-in user's own sessions and dataflows, not Keeper's API.
+const ownWorkPages = new Set(['sessions', 'session-detail', 'workflow', 'dataflow-detail'])
+const pageRefused = computed(() => accessNotice.value !== '' && !ownWorkPages.has(String(route.name)))
+
+// The line shown in place of a page when Keeper's administrator check does not pass; every Keeper endpoint gives the same answer.
+function accessNoticeOf(response: any): string {
+  if (response?.status === 403) return 'Keeper is available to administrators only.'
+  const { code, error, details } = response?.data ?? {}
+  if (code === 'KEEPER_ADMIN_LOOKUP_FAILED') return error
+  if (String(code).startsWith('KEEPER_CONFIG_')) return `${error}: ${details?.requirement}`
+  return ''
+}
+
 let unsubNavigate: (() => void) | null = null
 let unsubLogs: (() => void) | null = null
 let unsubWelcome: (() => void) | null = null
@@ -37,7 +51,10 @@ async function fetchLogCounters() {
       errorCount.value = data.stats.counters.error || 0
       warnCount.value = data.stats.counters.warn || 0
     }
-  } catch { /* counter badge is best-effort; leave the last-known value */ }
+  } catch (e: any) {
+    // The counter badge is best-effort and keeps its last value.
+    accessNotice.value = accessNoticeOf(e?.response)
+  }
 }
 
 const navItems: NavItem[] = [
@@ -475,7 +492,11 @@ onUnmounted(() => {
     </header>
 
     <main class="flex-1 overflow-y-auto" style="background: color-mix(in srgb, var(--p-content-background) 94%, var(--p-text-color) 6%)">
-      <router-view />
+      <div v-if="pageRefused" class="h-full flex items-center justify-center gap-2 text-sm" style="color: var(--p-text-muted-color)">
+        <Icon icon="tabler:lock" class="w-4 h-4" />
+        {{ accessNotice }}
+      </div>
+      <router-view v-else />
     </main>
 
     <AppGlobalSearch

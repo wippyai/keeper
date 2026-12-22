@@ -11,8 +11,8 @@ entries:
     source: file://archive_task.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_writer: keeper.task.persist:writer
     method: handler
     pool:
@@ -36,8 +36,8 @@ entries:
     source: file://create_task.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_writer: keeper.task.persist:writer
     method: handler
     pool:
@@ -63,6 +63,7 @@ entries:
       - http
       - sql
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_consts: keeper.task:consts
       task_reader: keeper.task.persist:reader
     method: handler
@@ -88,6 +89,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       nodes_reader: keeper.task.persist:nodes_reader
     method: handler
     pool:
@@ -112,6 +114,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_reader: keeper.task.persist:reader
     method: handler
     pool:
@@ -135,8 +138,8 @@ entries:
     source: file://research.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       lifecycle: keeper.task.phases:lifecycle
     method: handler
     pool:
@@ -160,8 +163,8 @@ entries:
     source: file://respond.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       lifecycle: keeper.task.phases:lifecycle
     method: handler
     pool:
@@ -186,6 +189,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       nodes_reader: keeper.task.persist:nodes_reader
     method: handler
     pool:
@@ -209,8 +213,8 @@ entries:
     source: file://start_cycle.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       lifecycle: keeper.task.phases:lifecycle
     method: handler
     pool:
@@ -235,8 +239,8 @@ entries:
     modules:
       - http
       - sql
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_consts: keeper.task:consts
     method: handler
     pool:
@@ -282,6 +286,7 @@ entries:
       - http
       - sql
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       task_consts: keeper.task:consts
     method: handler
     pool:
@@ -324,6 +329,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       lifecycle: keeper.task.phases:lifecycle
     method: handler
     pool:
@@ -347,8 +353,8 @@ entries:
     source: file://update_task.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       lifecycle: keeper.task.phases:lifecycle
       task_abandon: keeper.task.persist:abandon
       task_writer: keeper.task.persist:writer

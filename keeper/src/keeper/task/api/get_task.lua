@@ -2,6 +2,7 @@ local http = require("http")
 local sql = require("sql")
 local reader = require("task_reader")
 local task_consts = require("task_consts")
+local admin_http = require("admin_http")
 
 local function compute_stats(task_id)
     local db, err = sql.get(task_consts.DATABASE.RESOURCE_ID)
@@ -39,6 +40,7 @@ local function handler()
     local res = http.response()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
+    if not admin_http.require_admin(res) then return end
 
     local task_id = req:param("id") or req:query("id")
     if not task_id or task_id == "" then

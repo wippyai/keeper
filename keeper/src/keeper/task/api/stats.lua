@@ -1,5 +1,5 @@
 local http = require("http")
-local security = require("security")
+local admin_http = require("admin_http")
 local sql  = require("sql")
 local consts  = require("task_consts")
 
@@ -44,13 +44,7 @@ function M.handler()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
 
-    local actor = security.actor()
-    if not actor then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
+    if not admin_http.require_admin(res) then return end
 
     local db, derr = sql.get(consts.DATABASE.RESOURCE_ID)
     if derr or not db then

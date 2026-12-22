@@ -27,6 +27,8 @@ entries:
     source: file://analyze.lua
     modules:
       - registry
+    imports:
+      classes: keeper.agents:classes
     method: handler
     pool:
       size: 1
@@ -480,6 +482,8 @@ entries:
     source: file://search.lua
     modules:
       - registry
+    imports:
+      classes: keeper.agents:classes
     method: handler
     pool:
       size: 1

@@ -12,7 +12,8 @@ entries:
       - http
       - env
       - registry
-      - security
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
 
   # keeper.gov.env.api:list_variables.endpoint
@@ -34,7 +35,8 @@ entries:
     modules:
       - http
       - env
-      - security
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
 
   # keeper.gov.env.api:set_variable.endpoint

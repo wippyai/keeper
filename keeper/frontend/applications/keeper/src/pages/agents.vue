@@ -15,6 +15,7 @@ interface Agent {
   icon: string
   model: string
   class: string[]
+  fault?: string
   start_token: string
   max_tokens?: number
   temperature?: number
@@ -220,6 +221,7 @@ onMounted(load)
                     :style="{ '--cc': classColor(c) }"
                   >{{ c }}</span>
                   <span v-if="(agent.class || []).length > 2" class="class-badge more" :title="(agent.class || []).slice(2).join(', ')">+{{ (agent.class || []).length - 2 }}</span>
+                  <span v-if="agent.fault" class="agent-fault" :title="agent.fault"><Icon icon="tabler:alert-triangle" class="w-3 h-3" /> {{ agent.fault }}</span>
                   <span class="agent-id">{{ agent.id }}</span>
                 </div>
                 <div class="agent-spec">
@@ -426,6 +428,7 @@ onMounted(load)
   border: 1px solid color-mix(in srgb, var(--cc, var(--p-text-muted-color)) 30%, transparent);
   flex-shrink: 0;
 }
+.agent-fault { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; white-space: nowrap; color: var(--p-danger-500); }
 .class-badge.more {
   background: var(--p-surface-200);
   color: var(--p-text-muted-color);
