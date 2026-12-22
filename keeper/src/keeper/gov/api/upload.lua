@@ -1,10 +1,13 @@
 local http = require("http")
 local gov_client = require("gov_client")
 local journal = require("journal")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
     local req = http.request()
+
+    if not admin_http.require_admin(res) then return end
 
     res:set_content_type(http.CONTENT.JSON)
 

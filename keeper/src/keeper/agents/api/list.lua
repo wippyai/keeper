@@ -1,17 +1,9 @@
 local http = require("http")
-local security = require("security")
 local registry = require("registry")
 
+local classes = require("classes")
 local start_tokens = require("start_tokens")
-
-local function has_class(entry, class_name)
-    local class = entry and entry.meta and entry.meta.class
-    if type(class) ~= "table" then return false end
-    for _, value in ipairs(class) do
-        if value == class_name then return true end
-    end
-    return false
-end
+local admin_http = require("admin_http")
 
 local function truthy(value)
     value = tostring(value or ""):lower()
@@ -25,11 +17,7 @@ local function handler()
 
     res:set_content_type(http.CONTENT.JSON)
 
-    if not security.actor() then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
+    if not admin_http.require_admin(res) then return end
 
     local entries, err = registry.find({
         [".kind"] = "registry.entry",
@@ -46,12 +34,12 @@ local function handler()
     local agents = {}
     for _, entry in ipairs(entries) do
         if entry.meta then
-            if public_only and not has_class(entry, "public") then goto continue end
-            if class_filter and class_filter ~= "" and not has_class(entry, class_filter) then goto continue end
+            if public_only and not classes.has(entry.meta, "public") then goto continue end
+            if class_filter and class_filter ~= "" and not classes.has(entry.meta, class_filter) then goto continue end
 
             local model = entry.meta.model or (entry.data and entry.data.model)
             local kind = entry.meta.session_kind or "default"
-            local class = entry.meta.class or {}
+            local class, fault = classes.list(entry.meta)
 
             local token = start_tokens.pack({
                 agent = entry.id or "",
@@ -72,7 +60,8 @@ local function handler()
                     icon = entry.meta.icon or "",
                     model = model,
                     class = class,
-                    public = has_class(entry, "public"),
+                    fault = fault,
+                    public = classes.has(entry.meta, "public"),
                     order = entry.meta.order or 500,
                     start_token = token,
                     max_tokens = data.max_tokens,

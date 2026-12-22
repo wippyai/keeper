@@ -1,18 +1,9 @@
 local registry = require("registry")
+local classes = require("classes")
 
 local function as_array(v)
     if type(v) ~= "table" then return {} end
     return v
-end
-
-local function has_class(meta, name)
-    if not meta or not meta.class then return false end
-    if type(meta.class) == "string" then return meta.class == name end
-    if type(meta.class) ~= "table" then return false end
-    for _, c in ipairs(meta.class) do
-        if c == name then return true end
-    end
-    return false
 end
 
 local function score(query_terms, entry)
@@ -62,7 +53,7 @@ local function handler(params)
         if filters.namespace and not e.id:find("^" .. filters.namespace .. "[:%.]") then
             goto continue
         end
-        if filters.class and not has_class(meta, filters.class) then
+        if filters.class and not classes.has(meta, filters.class) then
             goto continue
         end
         if filters.model and (data.model or "") ~= filters.model then
@@ -91,8 +82,8 @@ local function handler(params)
             title           = meta.title or "",
             comment         = meta.comment or "",
             model           = data.model or "",
-            class           = meta.class or {},
-            is_public       = has_class(meta, "public"),
+            class           = (classes.list(meta)),
+            is_public       = classes.has(meta, "public"),
             tools_count     = tools_count,
             traits_count    = traits_count,
             delegates_count = delegates_count,

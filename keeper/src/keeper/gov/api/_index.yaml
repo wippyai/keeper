@@ -12,6 +12,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       gov_client: keeper.gov:client
       journal: keeper.changeset.service:journal
     method: handler
@@ -38,10 +39,9 @@ entries:
     source: file://config_get.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       gov_consts: keeper.gov:consts
-      mcp_auth: keeper.mcp.auth:auth
     method: handler
     pool:
       size: 2
@@ -65,10 +65,9 @@ entries:
     source: file://config_update.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       gov_consts: keeper.gov:consts
-      mcp_auth: keeper.mcp.auth:auth
     method: handler
     pool:
       size: 2
@@ -106,6 +105,7 @@ entries:
       - http
       - registry
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       helpers: keeper.gov.api:helpers
     method: handler
     pool:
@@ -134,6 +134,7 @@ entries:
       - registry
       - time
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       gov_client: keeper.gov:client
     method: handler
     pool:
@@ -161,6 +162,7 @@ entries:
       - http
       - registry
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       helpers: keeper.gov.api:helpers
     method: handler
     pool:
@@ -187,6 +189,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       gov_client: keeper.gov:client
       journal: keeper.changeset.service:journal
     method: handler

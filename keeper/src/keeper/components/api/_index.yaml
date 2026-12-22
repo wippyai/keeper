@@ -11,8 +11,8 @@ entries:
     source: file://get_build.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       builds: keeper.components.build:builds
     method: handler
     pool:
@@ -36,8 +36,8 @@ entries:
     source: file://get_component.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       scanner: keeper.components.build:scanner
     method: handler
     pool:
@@ -61,8 +61,8 @@ entries:
     source: file://get_doc.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       scanner: keeper.components.build:scanner
     method: handler
     pool:
@@ -86,8 +86,8 @@ entries:
     source: file://list_builds.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       builds: keeper.components.build:builds
     method: handler
     pool:
@@ -111,8 +111,8 @@ entries:
     source: file://list_components.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       scanner: keeper.components.build:scanner
     method: handler
     pool:
@@ -136,8 +136,8 @@ entries:
     source: file://start_build.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       builds: keeper.components.build:builds
     method: handler
     pool:
@@ -161,8 +161,8 @@ entries:
     source: file://start_screenshot.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       filenames: keeper.components:filenames
       scanner: keeper.components.build:scanner
       ui: keeper.components.ui:client
@@ -188,8 +188,8 @@ entries:
     source: file://ui_action.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       ui: keeper.components.ui:client
     method: handler
     pool:

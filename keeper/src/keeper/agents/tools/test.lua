@@ -199,13 +199,6 @@ local function define_tests()
         end)
 
         describe("manager helpers", function()
-            it("detects class membership on agent entries", function()
-                local entry = { meta = { class = { "public", "keeper" } } }
-                test.is_true(manager._has_class(entry, "public"))
-                test.is_true(manager._has_class(entry, "keeper"))
-                test.is_false(manager._has_class(entry, "internal"))
-            end)
-
             it("public_only list excludes internal keeper orchestration agents", function()
                 local out, err = manager._list_agents({ public_only = true, limit = 100 })
                 test.is_nil(err)

@@ -14,8 +14,8 @@ entries:
     source: file://clear.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       logger_client: keeper.logger:client
     method: handler
     pool:
@@ -44,8 +44,8 @@ entries:
     source: file://get_logs.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       logger_client: keeper.logger:client
     method: handler
     pool:
@@ -74,8 +74,8 @@ entries:
     source: file://get_stats.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       logger_client: keeper.logger:client
     method: handler
     pool:

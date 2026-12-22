@@ -1,6 +1,7 @@
 local http = require("http")
 local registry = require("registry")
 local helpers = require("helpers")
+local admin_http = require("admin_http")
 
 local function find_next_version(current_id)
     local history = registry.history()
@@ -21,6 +22,7 @@ local function handler()
     if not req or not res then
         return nil, "Failed to get HTTP context"
     end
+    if not admin_http.require_admin(res) then return end
 
     res:set_content_type(http.CONTENT.JSON)
 

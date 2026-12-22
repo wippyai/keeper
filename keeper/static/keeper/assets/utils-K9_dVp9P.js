@@ -1,0 +1,1 @@
+function e(r){const t=r.indexOf(":");return t>=0?r.slice(t+1):r}function s(r){const t=r?.class;return typeof t=="string"?[t]:Array.isArray(t)?t.filter(n=>typeof n=="string"):[]}function i(r){if(r==null)return"";if(typeof r=="string")try{return JSON.stringify(JSON.parse(r),null,2)}catch{return r}return JSON.stringify(r,null,2)}export{s as a,e,i as p};

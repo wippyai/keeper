@@ -2,6 +2,7 @@ local http = require("http")
 local registry = require("registry")
 local time = require("time")
 local gov_client = require("gov_client")
+local admin_http = require("admin_http")
 
 -- Constants
 local GOVERNANCE_PROCESS_NAME = "registry.governance"
@@ -17,6 +18,8 @@ local function handler()
 
     -- Set JSON content type
     res:set_content_type(http.CONTENT.JSON)
+
+    if not admin_http.require_admin(res) then return end
 
     -- Get current registry version
     local current_version, err = registry.current_version()

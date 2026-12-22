@@ -15,9 +15,8 @@ entries:
     method: subscribe
     modules:
       - http
-      - security
     imports:
-      mcp_auth: keeper.mcp.auth:auth
+      admin_http: keeper.mcp.auth:admin_http
       events_consts: keeper.events:consts
     pool:
       size: 2
@@ -31,9 +30,8 @@ entries:
     method: unsubscribe
     modules:
       - http
-      - security
     imports:
-      mcp_auth: keeper.mcp.auth:auth
+      admin_http: keeper.mcp.auth:admin_http
       events_consts: keeper.events:consts
     pool:
       size: 2

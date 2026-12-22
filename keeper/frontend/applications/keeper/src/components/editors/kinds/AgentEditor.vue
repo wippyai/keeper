@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import Button from 'primevue/button'
 import type { RegistryEntry } from '../../../api/registry'
+import { entryClasses } from '../../../utils'
 import EditorSection from '../fields/EditorSection.vue'
 import FieldRow from '../fields/FieldRow.vue'
 import TextField from '../fields/TextField.vue'
@@ -129,7 +130,7 @@ const tabs = [
         </EditorSection>
 
         <EditorSection icon="tabler:category" title="Classes" description="Controls agent visibility. 'public' makes it available in session start, 'delegate' allows other agents to use it.">
-          <TagsField :model-value="meta.class || []" @update:model-value="emitMeta('class', $event)" placeholder="e.g. public, delegate" />
+          <TagsField :model-value="entryClasses(meta)" @update:model-value="emitMeta('class', $event)" placeholder="e.g. public, delegate" />
         </EditorSection>
 
         <EditorSection icon="tabler:message" title="System Prompt" description="The core instruction set that defines agent behavior and personality.">

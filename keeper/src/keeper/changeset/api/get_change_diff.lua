@@ -1,6 +1,7 @@
 local http = require("http")
 
 local diff_render = require("diff_render")
+local admin_http = require("admin_http")
 local FAIL_STATUS = {
     bad_request  = http.STATUS.BAD_REQUEST,
     not_found    = http.STATUS.NOT_FOUND,
@@ -13,6 +14,7 @@ local function handler()
     local res = http.response()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
+    if not admin_http.require_admin(res) then return end
 
     local result, err = diff_render.render({
         changeset_id = req:param("id") or req:query("id"),

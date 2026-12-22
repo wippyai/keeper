@@ -1,5 +1,6 @@
 local http = require("http")
 local lifecycle = require("lifecycle")
+local admin_http = require("admin_http")
 
 local FAIL_STATUS = {
     bad_request  = http.STATUS.BAD_REQUEST,
@@ -13,6 +14,7 @@ local function handler()
     local res = http.response()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
+    if not admin_http.require_admin(res) then return end
 
     local result, err = lifecycle.sync_research(req:param("id") or req:query("id"))
     if err then

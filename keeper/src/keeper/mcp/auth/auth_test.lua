@@ -27,12 +27,28 @@ local function define_tests()
             test.is_nil(err)
             local _, table_err = db:execute("CREATE TABLE IF NOT EXISTS app_users (user_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
             test.is_nil(table_err)
+            local _, groups_err = db:execute("CREATE TABLE IF NOT EXISTS app_user_groups (user_id TEXT NOT NULL, group_id TEXT NOT NULL, PRIMARY KEY (user_id, group_id))")
+            test.is_nil(groups_err)
             local _, insert_err = sql.builder.insert("app_users"):set_map({ user_id = "member", status = "active" }):suffix("ON CONFLICT(user_id) DO NOTHING")
                 :run_with(db):exec()
             test.is_nil(insert_err)
             local _, failure_err = sql.builder.insert("app_users"):set_map({ user_id = "failure", status = "active" })
                 :suffix("ON CONFLICT(user_id) DO NOTHING"):run_with(db):exec()
             test.is_nil(failure_err)
+            for _, owner in ipairs({ "member", "failure" }) do
+                local _, grant_err = sql.builder.insert("app_user_groups"):set_map({ user_id = owner, group_id = config.admin_scope() })
+                    :suffix("ON CONFLICT DO NOTHING"):run_with(db):exec()
+                test.is_nil(grant_err)
+            end
+            db:release()
+        end)
+        test.after_all(function()
+            local db, db_err = sql.get(consts.db_id())
+            test.is_nil(db_err)
+            for _, owner in ipairs({ "member", "failure" }) do
+                local _, withdraw_err = sql.builder.delete("app_user_groups"):where("user_id = ?", owner):run_with(db):exec()
+                test.is_nil(withdraw_err)
+            end
             db:release()
         end)
         test.it("uses the host function injected through the optional requirement", function()
@@ -106,6 +122,44 @@ local function define_tests()
             test.not_nil(session)
             tokens.revoke(hash.sha256(live.token))
             tokens.revoke(hash.sha256(expired.token))
+        end)
+
+        test.it("keeps a scoped token valid only while its owner is an administrator", function()
+            local owner = "former-admin"
+            local db, db_err = sql.get(consts.db_id())
+            test.is_nil(db_err)
+            local function run(statement)
+                local _, err = statement:run_with(db):exec()
+                test.is_nil(err)
+            end
+            local function grant()
+                run(sql.builder.insert("app_user_groups"):set_map({ user_id = owner, group_id = config.admin_scope() }))
+            end
+            local function withdraw()
+                run(sql.builder.delete("app_user_groups"):where("user_id = ?", owner))
+            end
+            run(sql.builder.insert("app_users"):set_map({ user_id = owner, status = "active" }):suffix("ON CONFLICT(user_id) DO NOTHING"))
+            withdraw()
+            grant()
+            local minted, mint_err = tokens.create({ identity = owner, label = "former-admin", scopes = { "app.ui" } })
+            test.is_nil(mint_err)
+
+            local as_admin, admin_err = auth.session_from_token(minted.token)
+            withdraw()
+            local as_member, member_err = auth.session_from_token(minted.token)
+            grant()
+            local again, again_err = auth.session_from_token(minted.token)
+
+            withdraw()
+            db:release()
+            tokens.revoke(hash.sha256(minted.token))
+
+            test.is_nil(admin_err)
+            test.eq(as_admin.identity, owner)
+            test.is_nil(as_member)
+            test.contains(tostring(member_err), "not an active admin user")
+            test.is_nil(again_err)
+            test.eq(again.identity, owner)
         end)
 
         test.it("serializes typed resolver errors as JSON-RPC message strings", function()
@@ -186,6 +240,55 @@ local function define_tests()
                 test.is_nil(actor)
                 test.eq(err:kind(), errors.UNAVAILABLE)
             end)
+        end)
+    end)
+    test.describe("MCP token without an administrator setting", function()
+        local saved = consts.admin_scope_id_checked
+        local minted
+
+        test.before_all(function()
+            local token, mint_err = tokens.create({ identity = "member", label = "no-admin-scope", scopes = { "app.ui" } })
+            test.is_nil(mint_err)
+            minted = token
+            consts.admin_scope_id_checked = function()
+                return nil, { code = "KEEPER_CONFIG_EMPTY", requirement = "keeper:admin_scope", message = "keeper:admin_scope is empty" }
+            end
+        end)
+        test.after_all(function()
+            consts.admin_scope_id_checked = saved
+            tokens.revoke(hash.sha256(minted.token))
+        end)
+
+        test.it("names the missing setting", function()
+            local session, err = auth.session_from_token(minted.token)
+            test.is_nil(session)
+            test.eq(err, "keeper:admin_scope is empty")
+        end)
+    end)
+    test.describe("administrator check", function()
+        for _, case in ipairs({
+            { name = "the user tables are missing", db = "app:mcp_migration_db" },
+            { name = "the database is unavailable", db = "app:no_such_database" },
+        }) do
+            test.it("answers a service failure when " .. case.name, function()
+                local saved = consts.db_id
+                consts.db_id = function() return case.db end
+                local ok, err = auth.verify_admin_user("member")
+                consts.db_id = saved
+                test.is_false(ok)
+                local status, payload = auth.admin_failure(err)
+                test.eq(status, 503)
+                test.eq(payload.code, "KEEPER_ADMIN_LOOKUP_FAILED")
+                test.eq(payload.error, "Keeper could not check the administrator account")
+                test.is_nil(payload.details)
+            end)
+        end
+        test.it("answers a user outside the administrator group with a refusal", function()
+            local ok, err = auth.verify_admin_user("member")
+            test.is_false(ok)
+            local status, payload = auth.admin_failure(err)
+            test.eq(status, 403)
+            test.eq(payload.code, "FORBIDDEN")
         end)
     end)
 end

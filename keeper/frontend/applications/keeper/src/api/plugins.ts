@@ -1,4 +1,5 @@
-import type { AxiosInstance } from 'axios'
+import type { ProxyApiInstance } from '../types'
+import { listEntries } from './registry'
 
 export interface KeeperPlugin {
   id: string
@@ -11,23 +12,16 @@ export interface KeeperPlugin {
   props?: Record<string, unknown>
 }
 
-export async function listPlugins(api: AxiosInstance): Promise<KeeperPlugin[]> {
-  try {
-    const { data } = await api.get('/api/v1/registry/entries', {
-      params: { kind: 'registry.entry', 'meta.type': 'keeper.plugin' }
-    })
-    const entries = data.entries || []
-    return entries.map((e: any) => ({
-      id: e.id,
-      name: e.meta?.name || e.id.split(':').pop(),
-      title: e.meta?.title || e.meta?.name || e.id,
-      description: e.meta?.description,
-      url: e.meta?.url || '',
-      icon: e.meta?.icon,
-      slot: e.meta?.slot || 'generic',
-      props: e.meta?.props,
-    }))
-  } catch {
-    return []
-  }
+export async function listPlugins(api: ProxyApiInstance['api']): Promise<KeeperPlugin[]> {
+  const { entries } = await listEntries(api, { kind: 'registry.entry', metaType: 'keeper.plugin' })
+  return (entries || []).map(({ id, meta }) => ({
+    id,
+    name: meta?.name || id.split(':').pop() || id,
+    title: meta?.title || meta?.name || id,
+    description: meta?.description,
+    url: meta?.url || '',
+    icon: meta?.icon,
+    slot: meta?.slot || 'generic',
+    props: meta?.props,
+  }))
 }

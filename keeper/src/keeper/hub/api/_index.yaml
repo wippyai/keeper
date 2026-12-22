@@ -8,6 +8,7 @@ entries:
     method: handler
     modules: [http]
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       requirement_fill: keeper.hub:requirement_fill
     pool: {size: 2}
@@ -28,6 +29,7 @@ entries:
       - http
       - hub
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
     method: handler
     pool:
@@ -53,6 +55,7 @@ entries:
       - http
       - hub
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
     method: handler
     pool:
@@ -78,6 +81,7 @@ entries:
       - http
       - hub
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
     method: handler
     pool:
@@ -96,15 +100,12 @@ entries:
   - name: http
     kind: library.lua
     meta:
-      comment: Shared Hub API HTTP helpers for auth, JSON bodies, and service error mapping
+      comment: Shared Hub API HTTP helpers for JSON bodies, and service error mapping
     source: file://http.lua
     modules:
       - http
       - json
-      - security
-    imports:
-      mcp_auth: keeper.mcp.auth:auth
-    
+
   # keeper.hub.api:install_request
   - name: install_request
     kind: library.lua
@@ -140,7 +141,7 @@ entries:
     modules:
       - http
     imports:
-      api_http: keeper.hub.api:http
+      admin_http: keeper.mcp.auth:admin_http
       install_request: keeper.hub.api:install_request
     method: handler
     pool:
@@ -165,6 +166,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       hub_service: keeper.hub:service
     method: handler
@@ -190,6 +192,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       hub_service: keeper.hub:service
     method: handler
@@ -216,6 +219,7 @@ entries:
       - http
       - hub
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
     method: handler
     pool:
@@ -240,6 +244,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       planner: keeper.hub:planner
     method: handler
@@ -265,6 +270,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       security_scan: keeper.hub:security_scan
     method: handler
@@ -290,6 +296,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
       hub_service: keeper.hub:service
     method: handler
@@ -315,7 +322,7 @@ entries:
     modules:
       - http
     imports:
-      api_http: keeper.hub.api:http
+      admin_http: keeper.mcp.auth:admin_http
       install_request: keeper.hub.api:install_request
     method: handler
     pool:
@@ -340,5 +347,6 @@ entries:
       - http
       - funcs
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       api_http: keeper.hub.api:http
     method: handler
