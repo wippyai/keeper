@@ -1,5 +1,11 @@
 # Release Notes
 
+## keeper/keeper 0.5.142
+
+After a module install or update finishes, Keeper checks that supervised
+services are running and names any service left stopped so the application can
+be restarted to complete the update.
+
 ## keeper/usage 0.1.4
 
 The usage reports read through `wippy/usage`, so the report over time works on
