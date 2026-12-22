@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: app.hub_choice
+entries:
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub_requirement_choice
+      comment: The values a plan offers for a requirement come from the registry of the running application
+    source: file://test.lua
+    method: define_tests
+    modules: [registry]
+    imports:
+      test: wippy.test:test
+      planner: keeper.hub:planner
+    pool:
+      size: 1

@@ -1,0 +1,63 @@
+name: Keeper checks
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests (${{ matrix.database }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: sqlite
+            arguments: ""
+          - database: postgres
+            arguments: --profile postgres
+    env:
+      # Stored times are UTC on a host in any other time zone.
+      TZ: Etc/GMT-4
+    services:
+      postgres:
+        image: postgres@sha256:af194ccf3e2d7fe367012c7b88ce8b816c5c889b18a5b316799a1f0d7eac746a # 17-alpine, linux/amd64
+        env:
+          POSTGRES_DB: keeper_test
+          POSTGRES_USER: keeper
+          POSTGRES_PASSWORD: keeper
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keeper -d keeper_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: wippy
+        uses: ./.github/actions/setup-wippy
+      - name: Install the modules of the lock
+        working-directory: keeper/test
+        env:
+          WIPPY: ${{ steps.wippy.outputs.path }}
+        run: |
+          "$WIPPY" install
+          git diff --exit-code -- wippy.lock
+      - name: Run every suite
+        env:
+          WIPPY: ${{ steps.wippy.outputs.path }}
+          WIPPY_TEST_ARGS: ${{ matrix.arguments }}
+        run: ./test.sh
