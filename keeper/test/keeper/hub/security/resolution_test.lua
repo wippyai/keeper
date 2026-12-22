@@ -36,6 +36,20 @@ local function define_tests()
             test.eq(lock:evaluate(actor, "process.spawn", "keeper.hub.install", {}), "undefined")
         end)
 
+        test.it("lets the install worker of a Hub administrator read service states without control over services", function()
+            local actor = security.new_actor("hub-services-test")
+            local policy = security.policy("keeper.hub.security:admin_service_states")
+            local admin = security.named_scope("app.security:admin")
+            local user = security.named_scope("app.security:user")
+            for _, action in ipairs({ "system.read", "events.subscribe" }) do
+                test.eq(policy:evaluate(actor, action, "supervisor", {}), "allow")
+                test.eq(policy:evaluate(actor, action, "logs", {}), "undefined")
+                test.eq(admin:evaluate(actor, action, "supervisor", {}), "allow")
+                test.eq(user:evaluate(actor, action, "supervisor", {}), "undefined")
+            end
+            test.eq(policy:evaluate(actor, "events.send", "supervisor", {}), "undefined")
+        end)
+
         test.it("lets Hub administrators read the configured registry without sign-in rights", function()
             local actor = security.new_actor("hub-registry-test")
             local registry = "https://hub.stage.wippy.ai"
