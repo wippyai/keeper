@@ -1,10 +1,23 @@
--- Pure tests for push_flow validation paths. Tests that exercise the
--- keeper.state.tools:push call live in the integration suite (push_test
--- under keeper.git.test) since funcs.new() is a runtime-only construct.
+-- Tests for push_flow validation paths. The suite keeper_push of the test
+-- application publishes through keeper.state.tools:push.
 
 local test = require("test")
 local push_flow = require("push_flow")
 local consts = require("git_consts")
+local cs_repo = require("cs_repo")
+
+local function with_changeset(changeset_id, state_branch, fn)
+    local row, err = cs_repo.create_changeset({
+        changeset_id = changeset_id, title = "push plan", kind = "manual", actor_id = "test.push_flow",
+        state_branch = state_branch, scratch_fs_path = changeset_id .. "/",
+        baseline_version = "0", baseline_fs_hash = "",
+    })
+    test.is_nil(err)
+    test.not_nil(row)
+    fn()
+    local _, drop_err = cs_repo.drop_changeset(changeset_id, state_branch)
+    test.is_nil(drop_err)
+end
 
 local cases = {
     {
@@ -117,7 +130,8 @@ local cases = {
     {
         name = "plan_cluster returns non-mutating publish plan for approved cluster",
         fn = function()
-            local plan = push_flow.plan_cluster({
+            local plan
+            with_changeset("cs1", "notes-work", function() plan = push_flow.plan_cluster({
                 id = "cl1",
                 title = "app.notes",
                 decision = consts.DECISIONS.APPROVED,
@@ -129,11 +143,11 @@ local cases = {
                     { change_id = "a", category = "registry", managed_namespace = true },
                 },
                 stats = { files = 1, namespaces = { "app.notes" }, added = 10, removed = 2 },
-            }, "ship notes")
+            }, "ship notes") end)
             test.is_true(plan.ok)
             test.is_true(plan.pushable)
             test.is_true(plan.approved)
-            test.eq(plan.branch, "ws/cs1")
+            test.eq(plan.branch, "notes-work")
             test.eq(plan.message, "ship notes")
             test.eq(plan.stats.files, 1)
             test.eq(plan.stats.namespaces[1], "app.notes")
@@ -159,10 +173,26 @@ local cases = {
         end,
     },
     {
+        name = "plan_cluster names a changeset that does not exist",
+        fn = function()
+            local plan = push_flow.plan_cluster({
+                id = "cl1",
+                decision = consts.DECISIONS.APPROVED,
+                source = "changeset",
+                primary_changeset_id = "cs-unknown",
+                changeset_ids = { "cs-unknown" },
+            })
+            test.is_false(plan.ok)
+            test.is_nil(plan.branch)
+            test.contains(plan.blockers[1], "cs-unknown")
+        end,
+    },
+    {
         name = "push_many dry_run does not invoke mark_pushed",
         fn = function()
             local marked = 0
-            local res = push_flow.push_many(
+            local res
+            with_changeset("csA", "ws/csA", function() res = push_flow.push_many(
                 {
                     a = {
                         id = "a",
@@ -179,7 +209,7 @@ local cases = {
                 "dry run",
                 function() marked = marked + 1 end,
                 { dry_run = true }
-            )
+            ) end)
             test.is_true(res.ok)
             test.is_true(res.dry_run)
             test.eq(res.pushed, 0)

@@ -1,5 +1,12 @@
 # Release Notes
 
+## keeper/keeper 0.5.141
+
+The endpoint test tool takes a path that starts with one slash, such as
+/api/state/entries, and names the expected form when it gets another one.
+
+A push publishes the changes of a branch that has a name of its own.
+
 ## keeper/keeper 0.5.140
 
 Cloning an agent stages the whole agent on your branch, and a refused clone
