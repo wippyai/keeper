@@ -150,7 +150,9 @@
   "dependencies": {
     "@wippy-fe/theme": "^0.0.32",
     "chart.js": "^4.5.1",
-    "d3-force": "^3.0.0"
+    "d3-force": "^3.0.0",
+    "dompurify": "^3.5.2",
+    "markdown-it": "^15.2.0"
   },
   "devDependencies": {
     "@testing-library/vue": "^8.1.0",
