@@ -76,6 +76,7 @@ entries:
       ownership: keeper.hub:ownership
       sql_dialect: keeper.internal:sql_dialect
       step_runner: keeper.develop.integrate.pipeline:step_runner
+      supervised_services: keeper.hub.services:services
 
   # keeper.hub:security_scan
   - name: security_scan

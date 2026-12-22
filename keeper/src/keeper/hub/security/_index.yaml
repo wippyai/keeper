@@ -96,3 +96,13 @@ entries:
         - registry.resolution.get
         - hub.auth.status
       effect: allow
+
+  - name: admin_service_check
+    kind: security.policy
+    meta:
+      comment: Allow the Hub install worker to check the services before and after the change.
+    groups: []
+    policy:
+      resources: keeper.hub.services:check
+      actions: funcs.call
+      effect: allow

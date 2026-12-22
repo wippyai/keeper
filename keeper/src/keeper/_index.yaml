@@ -425,6 +425,8 @@ entries:
         path: ".groups +="
       - entry: keeper.hub.security:admin_install_host
         path: ".groups +="
+      - entry: keeper.hub.security:admin_service_check
+        path: ".groups +="
 
   - name: mcp_group_resolver
     kind: ns.requirement

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: keeper.hub.services
+
+entries:
+  # The turn service has a process host of its own, so starting it starts no
+  # other service: the check reports the services of an update, it never changes them.
+  - name: turn_host
+    kind: process.host
+    meta:
+      comment: Process host of the turn service only
+    host:
+      max_processes: 4
+      workers: 1
+    lifecycle:
+      auto_start: true
+
+  - name: turn
+    kind: process.lua
+    meta:
+      private: true
+      comment: Ends at once; the start of its service marks a place in the supervisor's queue
+    source: file://turn.lua
+    method: run
+
+  - name: turn.service
+    kind: process.service
+    meta:
+      comment: Started on demand to learn that the supervisor has finished the registry change before it
+    host: keeper.hub.services:turn_host
+    process: turn
+    lifecycle:
+      auto_start: false
+
+  - name: supervisor_read
+    kind: security.policy
+    meta: {private: true, comment: Lets the service check read the states of the supervised services.}
+    groups: []
+    policy:
+      resources: supervisor
+      actions: system.read
+      effect: allow
+
+  - name: supervisor_turn
+    kind: security.policy
+    meta: {private: true, comment: Lets the service check start the turn service and see its state change.}
+    groups: []
+    policy:
+      resources: supervisor
+      actions: [events.send, events.subscribe]
+      effect: allow
+
+  - name: declarations_read
+    kind: security.policy
+    meta: {private: true, comment: Lets the service check read which services start automatically.}
+    groups: []
+    policy:
+      resources: "*"
+      actions: [registry.get, registry.find]
+      effect: allow
+
+  - name: verdict
+    kind: library.lua
+    meta:
+      comment: Which services an update left down, from the states before and after it
+    source: file://verdict.lua
+
+  - name: check
+    kind: function.lua
+    meta:
+      private: true
+      comment: Services that run before a registry change, and those of them or of its new ones that do not run after it
+    source: file://check.lua
+    method: run
+    modules: [channel, events, registry, system, time]
+    imports:
+      verdict: keeper.hub.services:verdict
+    security:
+      actor:
+        id: keeper.hub.services:check
+      policies:
+        - keeper.hub.services:supervisor_read
+        - keeper.hub.services:supervisor_turn
+        - keeper.hub.services:declarations_read
+
+  - name: services
+    kind: library.lua
+    meta:
+      comment: Client of the service check for the Hub service
+    source: file://services.lua
+    modules: [funcs]
+
+  - name: verdict_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub.services
+      comment: Which services count as left down by an update
+    source: file://verdict_test.lua
+    method: define_tests
+    imports:
+      test: wippy.test:test
+      verdict: keeper.hub.services:verdict
+
+  - name: check_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub.services
+      comment: The service check against the supervisor of the running application
+    source: file://check_test.lua
+    method: define_tests
+    modules: [system]
+    imports:
+      services: keeper.hub.services:services
+      test: wippy.test:test
