@@ -1,5 +1,9 @@
 # Release Notes
 
+## keeper/keeper 0.5.138
+
+Module readmes and chat text render as standard Markdown, and every install and uninstall takes the same install lock.
+
 ## keeper/keeper 0.5.137
 
 The terminal stays readable after a start. The steps in which Keeper copies the
