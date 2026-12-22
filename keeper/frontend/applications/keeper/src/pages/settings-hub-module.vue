@@ -9,6 +9,8 @@ import {
   listHubDependencies,
   type HubDependency, type HubModule, type HubVersion, type HubApplyWarning,
 } from '../api/hub'
+import { openExternal } from '../markdown/links'
+import MarkdownContent from '../components/shared/MarkdownContent.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import HubInstallDialog from '../components/hub/HubInstallDialog.vue'
 import HubInstallWarnings from '../components/hub/HubInstallWarnings.vue'
@@ -99,189 +101,6 @@ function flash(msg: string, ttl = 3000) {
   successMsg.value = msg
   setTimeout(() => { if (successMsg.value === msg) successMsg.value = null }, ttl)
 }
-function openLink(url?: string) {
-  if (!url) return
-  try { window.parent.open(url, '_blank', 'noopener') } catch { window.open(url, '_blank', 'noopener') }
-}
-
-// Lightweight syntax highlighter — handles comments, strings, numbers,
-// keywords, types per common languages. Outputs HTML-escaped content with
-// <span class="hl-*"> wrappers for theme-aware styling.
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-interface Token { type: string; value: string }
-
-const LANG_RULES: Record<string, Array<{ type: string; re: RegExp }>> = {
-  lua: [
-    { type: 'comment', re: /--\[\[[\s\S]*?\]\]|--[^\n]*/y },
-    { type: 'string', re: /\[\[[\s\S]*?\]\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y },
-    { type: 'number', re: /\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/y },
-    { type: 'keyword', re: /\b(?:and|break|do|else|elseif|end|false|for|function|goto|if|in|local|nil|not|or|repeat|return|then|true|until|while)\b/y },
-    { type: 'builtin', re: /\b(?:require|print|pairs|ipairs|tostring|tonumber|type|setmetatable|getmetatable|rawget|rawset|select|error|pcall|xpcall|assert|next|string|table|math|io|os|coroutine)\b/y },
-    { type: 'function', re: /\b[A-Za-z_]\w*(?=\s*\()/y },
-    { type: 'punct', re: /[{}()\[\];,]/y },
-    { type: 'op', re: /[=+\-*/%<>!~&|^]+/y },
-    { type: 'ident', re: /\b[A-Za-z_]\w*\b/y },
-  ],
-  yaml: [
-    { type: 'comment', re: /#[^\n]*/y },
-    { type: 'string', re: /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y },
-    { type: 'key', re: /(?<=^|\n)\s*[A-Za-z_][\w.-]*(?=\s*:)/y },
-    { type: 'punct', re: /[:|>{}\[\],-]/y },
-    { type: 'number', re: /\b\d+(?:\.\d+)?\b/y },
-    { type: 'literal', re: /\b(?:true|false|null|yes|no|on|off)\b/y },
-    { type: 'value', re: /[^\s#:|>{}\[\],-]+/y },
-  ],
-  json: [
-    { type: 'string', re: /"(?:\\.|[^"\\])*"/y },
-    { type: 'number', re: /-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/y },
-    { type: 'literal', re: /\b(?:true|false|null)\b/y },
-    { type: 'punct', re: /[{}\[\],:]/y },
-  ],
-  bash: [
-    { type: 'comment', re: /#[^\n]*/y },
-    { type: 'string', re: /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y },
-    { type: 'keyword', re: /\b(?:if|then|else|elif|fi|case|esac|for|while|until|do|done|in|function|select|return|break|continue|exit)\b/y },
-    { type: 'builtin', re: /\b(?:echo|cd|ls|rm|mv|cp|cat|grep|sed|awk|find|export|set|unset|source|read|test|true|false|exec|eval|trap|local)\b/y },
-    { type: 'flag', re: /(?<=\s)-{1,2}[A-Za-z][A-Za-z0-9-]*\b/y },
-    { type: 'var', re: /\$\{?[A-Za-z_][\w]*\}?/y },
-    { type: 'number', re: /\b\d+\b/y },
-    { type: 'punct', re: /[|&;()<>{}]/y },
-  ],
-  typescript: [
-    { type: 'comment', re: /\/\*[\s\S]*?\*\/|\/\/[^\n]*/y },
-    { type: 'string', re: /`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y },
-    { type: 'keyword', re: /\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|super|switch|this|throw|true|false|try|type|typeof|undefined|var|void|while|with|yield)\b/y },
-    { type: 'type', re: /\b(?:string|number|boolean|any|unknown|never|object|Record|Promise|Array|Map|Set|Date|RegExp|Error)\b/y },
-    { type: 'function', re: /\b[A-Za-z_$][\w$]*(?=\s*\()/y },
-    { type: 'number', re: /\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/y },
-    { type: 'punct', re: /[{}()\[\];,.:]/y },
-    { type: 'op', re: /[=+\-*/%<>!?~&|^]+/y },
-    { type: 'ident', re: /\b[A-Za-z_$][\w$]*\b/y },
-  ],
-}
-LANG_RULES.lua = LANG_RULES.lua
-LANG_RULES.ts = LANG_RULES.typescript
-LANG_RULES.js = LANG_RULES.typescript
-LANG_RULES.javascript = LANG_RULES.typescript
-LANG_RULES.sh = LANG_RULES.bash
-LANG_RULES.shell = LANG_RULES.bash
-LANG_RULES.zsh = LANG_RULES.bash
-LANG_RULES.yml = LANG_RULES.yaml
-
-function tokenize(code: string, lang: string): Token[] {
-  const rules = LANG_RULES[lang]
-  if (!rules) return [{ type: 'plain', value: code }]
-  const tokens: Token[] = []
-  let i = 0
-  while (i < code.length) {
-    const ch = code[i]
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      let j = i
-      while (j < code.length && /[\s]/.test(code[j])) j++
-      tokens.push({ type: 'ws', value: code.slice(i, j) })
-      i = j
-      continue
-    }
-    let matched = false
-    for (const rule of rules) {
-      rule.re.lastIndex = i
-      const m = rule.re.exec(code)
-      if (m && m.index === i && m[0].length > 0) {
-        tokens.push({ type: rule.type, value: m[0] })
-        i += m[0].length
-        matched = true
-        break
-      }
-    }
-    if (!matched) {
-      tokens.push({ type: 'plain', value: code[i] })
-      i++
-    }
-  }
-  return tokens
-}
-
-function highlightCode(code: string, lang: string): string {
-  if (!lang || !LANG_RULES[lang]) return escapeHtml(code)
-  const tokens = tokenize(code, lang)
-  let out = ''
-  for (const t of tokens) {
-    const v = escapeHtml(t.value)
-    if (t.type === 'ws' || t.type === 'plain') { out += v; continue }
-    out += `<span class="hl-${t.type}">${v}</span>`
-  }
-  return out
-}
-
-function renderHubMarkdown(src: string): string {
-  if (!src) return ''
-  let html = src
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
-    .replace(/javascript:/gi, '')
-  const fences: string[] = []
-  html = html.replace(/```([a-z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    const highlighted = highlightCode(code, (lang || '').toLowerCase())
-    fences.push(`<pre class="rm-pre lang-${(lang || 'text').toLowerCase()}"><code>${highlighted}</code></pre>`)
-    return ` FENCE${fences.length - 1} `
-  })
-  html = html.replace(/`([^`\n]+)`/g, (_, code) => {
-    const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    return `<code class="rm-code">${escaped}</code>`
-  })
-  html = html.replace(/^######\s+(.+)$/gm, '<h6>$1</h6>')
-  html = html.replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>')
-  html = html.replace(/^####\s+(.+)$/gm, '<h4>$1</h4>')
-  html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>')
-  html = html.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>')
-  html = html.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>')
-  html = html.replace(/^-{3,}$/gm, '<hr />')
-
-  // Tables: header | sep | body rows
-  html = html.replace(/^(\|.+\|)\n(\|[\s:|-]+\|)\n((?:\|.*\|\n?)+)/gm, (_, header, _sep, body) => {
-    const cells = (row: string) => row.replace(/^\||\|$/g, '').split('|').map(c => c.trim())
-    const headers = cells(header)
-    const rows = body.trim().split('\n').map(cells)
-    let out = '<table><thead><tr>'
-    for (const h of headers) out += `<th>${h}</th>`
-    out += '</tr></thead><tbody>'
-    for (const r of rows) {
-      out += '<tr>'
-      for (const c of r) out += `<td>${c}</td>`
-      out += '</tr>'
-    }
-    out += '</tbody></table>'
-    return out
-  })
-
-  html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  html = html.replace(/(^|\W)\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<img src="$2" alt="$1" loading="lazy" />')
-  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-  html = html.replace(/^(\s*)[-*]\s+(.+)$/gm, '$1<li class="rm-uli">$2</li>')
-  html = html.replace(/^(\s*)\d+\.\s+(.+)$/gm, '$1<li class="rm-oli">$2</li>')
-  html = html.replace(/((?:<li class="rm-uli">.*<\/li>\n?)+)/g, '<ul>$1</ul>')
-  html = html.replace(/((?:<li class="rm-oli">.*<\/li>\n?)+)/g, '<ol>$1</ol>')
-  html = html.replace(/ FENCE(\d+) /g, (_, i) => fences[Number(i)])
-  const BLOCK_RE = /^\s*<\/?(?:[a-z][a-z0-9]*)\b/i
-  const paras = html.split(/\n{2,}/)
-  html = paras.map(p => {
-    p = p.trim()
-    if (!p) return ''
-    if (BLOCK_RE.test(p)) return p
-    return '<p>' + p.replace(/\n/g, '<br />') + '</p>'
-  }).join('\n')
-  return html
-}
-
-const renderedReadme = computed(() => renderHubMarkdown(readmeContent.value))
 
 async function load() {
   loading.value = true
@@ -422,10 +241,10 @@ onMounted(load)
                 {{ installed ? 'Reinstall / update' : 'Install' }}
                 <span v-if="module_.latest_version" class="cta-version mono">{{ module_.latest_version }}</span>
               </button>
-              <button v-if="module_.repository" class="ghost" @click="openLink(module_.repository)">
+              <button v-if="module_.repository" class="ghost" @click="openExternal(module_.repository)">
                 <Icon icon="tabler:brand-github" class="w-3.5 h-3.5" /> Repository
               </button>
-              <button v-if="module_.homepage" class="ghost" @click="openLink(module_.homepage)">
+              <button v-if="module_.homepage" class="ghost" @click="openExternal(module_.homepage)">
                 <Icon icon="tabler:home" class="w-3.5 h-3.5" /> Homepage
               </button>
             </div>
@@ -538,7 +357,9 @@ onMounted(load)
                   <span class="font-mono">{{ readmeFilename || 'README.md' }}</span>
                   <span class="dim ml-1">version {{ readmeVersion || latestVersion?.version }}</span>
                 </div>
-                <article class="readme" v-html="renderedReadme"></article>
+                <article class="readme">
+                  <MarkdownContent kind="document" :content="readmeContent" />
+                </article>
               </div>
             </template>
 
@@ -989,91 +810,6 @@ onMounted(load)
   margin-bottom: 18px;
   color: var(--p-text-muted-color);
 }
-
-.readme {
-  font-size: 13px; line-height: 1.65;
-  color: var(--p-text-color);
-  word-break: break-word;
-}
-.readme :deep(h1),
-.readme :deep(h2),
-.readme :deep(h3),
-.readme :deep(h4),
-.readme :deep(h5),
-.readme :deep(h6) {
-  font-weight: 700;
-  color: var(--p-text-color);
-  line-height: 1.3;
-  margin: 22px 0 10px;
-}
-.readme :deep(h1:first-child),
-.readme :deep(h2:first-child) { margin-top: 0; }
-.readme :deep(h1) { font-size: 22px; border-bottom: 1px solid var(--p-content-border-color); padding-bottom: 8px; }
-.readme :deep(h2) { font-size: 17px; border-bottom: 1px solid var(--p-content-border-color); padding-bottom: 6px; }
-.readme :deep(h3) { font-size: 14px; }
-.readme :deep(h4) { font-size: 13px; color: var(--p-text-muted-color); }
-.readme :deep(p) { margin: 0 0 12px; }
-.readme :deep(a) { color: var(--p-info-500); text-decoration: none; }
-.readme :deep(a:hover) { text-decoration: underline; }
-.readme :deep(img) { max-width: 100%; border-radius: 6px; margin: 6px 0; height: auto; }
-.readme :deep(.rm-pre),
-.readme :deep(pre) {
-  background: var(--p-surface-100);
-  border: 1px solid var(--p-content-border-color);
-  border-radius: 8px;
-  padding: 14px 18px;
-  overflow-x: auto;
-  margin: 14px 0;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12px;
-  line-height: 1.6;
-}
-.readme :deep(.rm-code),
-.readme :deep(code) {
-  background: var(--p-surface-100);
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12px;
-}
-.readme :deep(pre code) { background: none; padding: 0; }
-
-/* Syntax highlight tokens — theme-aware via PrimeVue color vars */
-.readme :deep(.hl-comment) { color: var(--p-text-muted-color); font-style: italic; }
-.readme :deep(.hl-string) { color: color-mix(in srgb, var(--p-success-500) 75%, var(--p-text-color) 25%); }
-.readme :deep(.hl-number) { color: color-mix(in srgb, var(--p-warn-500) 70%, var(--p-text-color) 30%); }
-.readme :deep(.hl-keyword) { color: var(--p-primary-color); font-weight: 600; }
-.readme :deep(.hl-builtin) { color: color-mix(in srgb, var(--p-info-500) 70%, var(--p-text-color) 30%); }
-.readme :deep(.hl-type) { color: color-mix(in srgb, var(--p-info-500) 70%, var(--p-text-color) 30%); }
-.readme :deep(.hl-function) { color: color-mix(in srgb, var(--p-accent-500, var(--p-primary-color)) 75%, var(--p-text-color) 25%); }
-.readme :deep(.hl-literal) { color: var(--p-primary-color); font-weight: 600; }
-.readme :deep(.hl-op) { color: var(--p-text-color); }
-.readme :deep(.hl-punct) { color: var(--p-text-muted-color); }
-.readme :deep(.hl-key) { color: color-mix(in srgb, var(--p-info-500) 70%, var(--p-text-color) 30%); font-weight: 600; }
-.readme :deep(.hl-value) { color: var(--p-text-color); }
-.readme :deep(.hl-flag) { color: color-mix(in srgb, var(--p-warn-500) 70%, var(--p-text-color) 30%); }
-.readme :deep(.hl-var) { color: color-mix(in srgb, var(--p-info-500) 70%, var(--p-text-color) 30%); }
-.readme :deep(.hl-ident) { color: var(--p-text-color); }
-.readme :deep(ul),
-.readme :deep(ol) { margin: 8px 0 14px; padding-left: 24px; }
-.readme :deep(li) { margin: 4px 0; }
-.readme :deep(li.rm-uli) { list-style: disc; }
-.readme :deep(li.rm-oli) { list-style: decimal; }
-.readme :deep(hr) { border: 0; border-top: 1px solid var(--p-content-border-color); margin: 22px 0; }
-.readme :deep(blockquote) {
-  border-left: 3px solid var(--p-info-500);
-  padding: 6px 14px;
-  margin: 12px 0;
-  background: color-mix(in srgb, var(--p-info-500) 6%, transparent);
-  color: var(--p-text-muted-color);
-}
-.readme :deep(table) { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 12px; }
-.readme :deep(th), .readme :deep(td) {
-  text-align: left; padding: 8px 12px; border: 1px solid var(--p-content-border-color);
-}
-.readme :deep(th) { background: var(--p-surface-100); font-weight: 600; }
-.readme :deep(picture),
-.readme :deep(picture img) { display: inline-block; max-width: 100%; }
 
 /* Overview */
 .ov { display: flex; flex-direction: column; gap: 22px; }
