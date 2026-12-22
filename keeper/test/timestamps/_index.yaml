@@ -22,3 +22,26 @@ entries:
     method: define_tests
     pool:
       size: 1
+
+  - name: allow
+    kind: security.policy
+    policy:
+      resources: '*'
+      actions: '*'
+      effect: allow
+
+  - name: publication_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: timestamps
+      comment: The changelog names the UTC instant at which a branch is published
+    source: file://publication_test.lua
+    modules: [funcs, http_client, json, registry, security, sql, time, uuid]
+    imports:
+      test: wippy.test:test
+      api_test: keeper.tests:api_test
+      gov_consts: keeper.gov:consts
+    method: define_tests
+    pool:
+      size: 1
