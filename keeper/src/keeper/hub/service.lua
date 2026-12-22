@@ -16,6 +16,7 @@ local bootloader = require("bootloader")
 local bootloader_registry = require("bootloader_registry")
 local consumer_uses = require("consumer_uses")
 local plan_guard = require("plan_guard")
+local supervised_services = require("supervised_services")
 
 local M = {}
 
@@ -36,6 +37,7 @@ type ServiceDeps = {
     gov_consts: unknown?,
     bootloader: unknown?,
     bootloader_registry: unknown?,
+    services: unknown?,
 }
 
 type HubService = {
@@ -52,6 +54,7 @@ type HubService = {
     gov_consts: unknown,
     bootloader: unknown,
     bootloader_registry: unknown,
+    services: unknown,
     list_dependencies: (HubService, unknown) -> (unknown, unknown?),
     list_migrations: (HubService, unknown) -> (unknown, unknown?),
     plan_install: (HubService, unknown) -> (unknown, unknown?, unknown?),
@@ -266,6 +269,7 @@ function M.new(deps: ServiceDeps?)
         gov_consts = deps.gov_consts or gov_consts,
         bootloader = deps.bootloader or bootloader,
         bootloader_registry = deps.bootloader_registry or bootloader_registry,
+        services = deps.services or supervised_services,
     }, Service) :: HubService
 end
 
@@ -1192,6 +1196,7 @@ function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_r
             })
         end
         table.insert(steps, { op = "bootloaders_run", label = "bootloaders", data = bootloader_data })
+        table.insert(steps, { op = "services_check", label = "services" })
         return steps
     end
 
@@ -1676,6 +1681,8 @@ function Service:install_step_dispatch(opts)
     -- from a snapshot at or after it. A publish that changed nothing commits no
     -- version and leaves the baseline current.
     local applied_version
+    -- The services that ran before the apply; the last step compares with them.
+    local services_before
     return function(step)
         local op = step.op
         if op == "pre_apply_validate" then
@@ -1686,6 +1693,11 @@ function Service:install_step_dispatch(opts)
             end
             return { op = op, label = step.label, result = result }
         elseif op == "governance_apply" then
+            local running, running_err = svc.services.running()
+            if not running then
+                return { op = op, label = step.label, error = running_err }
+            end
+            services_before = running
             local apply_result, apply_err = svc:publish_dependency_changeset({
                 action = step.data.action,
                 entry = step.data.entry,
@@ -1729,6 +1741,21 @@ function Service:install_step_dispatch(opts)
                 return { op = op, label = step.label, error = boot_err }
             end
             return { op = op, label = step.label, result = boot_result }
+        elseif op == "services_check" then
+            local stopped, stopped_err = svc.services.stopped_since(services_before)
+            if not stopped then
+                return { op = op, label = step.label, error = err("SERVICES_UNCONFIRMED",
+                    "The update is installed, but it could not be confirmed that all services run. "
+                        .. "Restart the application to complete it.",
+                    { service_error = error_summary(stopped_err) }) }
+            end
+            if #stopped > 0 then
+                return { op = op, label = step.label, error = err("SERVICES_STOPPED",
+                    "The update is installed, but these services are not running: " .. table.concat(stopped, ", ")
+                        .. ". Restart the application to complete it.",
+                    { services = stopped }) }
+            end
+            return { op = op, label = step.label, result = { stopped = stopped } }
         end
         return { op = op, label = step.label, error = err("INTERNAL", "unknown install step: " .. tostring(op)) }
     end
@@ -1821,6 +1848,7 @@ function Service:install(args, opts)
             })
         end
         table.insert(steps, { op = "bootloaders_run", label = "bootloaders", data = bootloader_data })
+        table.insert(steps, { op = "services_check", label = "services" })
         return steps
     end
 
@@ -1908,6 +1936,23 @@ function Service:install_failure(ledger, payload, ctx, opts)
             execution = payload.execution,
         })
         return nil, failed_err
+    end
+
+    -- Every change of the install is in force when the services are checked. A
+    -- restart completes it, so the registry keeps the installed version.
+    if failed_op == "services_check" then
+        payload.execution = self:project_ledger(ledger, nil)
+        local details = { execution = execution_details(payload.execution), installed = true }
+        for key, value in pairs(failed_err:details()) do
+            if key ~= "code" then details[key] = value end
+        end
+        local services_err = err(err_code_of(failed_err), failed_err:message(), details)
+        self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_FAILED, ctx.operation_id, {
+            dependency = payload.dependency,
+            error = error_summary(services_err),
+            execution = payload.execution,
+        })
+        return nil, services_err
     end
 
     local rollback_ledger = step_runner.reverse(registry_restore_first(ledger.execution),

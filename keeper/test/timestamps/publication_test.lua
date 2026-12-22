@@ -83,7 +83,7 @@ local function define_tests()
             tool("push", { branch = branch, message = "Publish the timestamp fixture" }, context)
             local after = time.now():unix()
 
-            test.not_nil(registry.get(entry_id))
+            ok(registry.get(entry_id))
             local rows = published_entries(entry_id)
             test.eq(#rows, 1)
             for _, field in ipairs({ "timestamp", "created_at" }) do

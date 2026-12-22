@@ -76,6 +76,36 @@ entries:
       ownership: keeper.hub:ownership
       sql_dialect: keeper.internal:sql_dialect
       step_runner: keeper.develop.integrate.pipeline:step_runner
+      supervised_services: keeper.hub:supervised_services
+
+  # keeper.hub:supervised_services
+  - name: supervised_services
+    kind: library.lua
+    meta:
+      comment: The supervised services that a registry change left down
+    source: file://supervised_services.lua
+    modules:
+      - channel
+      - events
+      - registry
+      - system
+      - time
+
+  # keeper.hub:supervised_services_test
+  - name: supervised_services_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: hub
+      comment: Which services count as left down by a registry change, and when the answer is final
+    source: file://supervised_services_test.lua
+    modules:
+      - channel
+      - time
+    imports:
+      supervised_services: keeper.hub:supervised_services
+      test: wippy.test:test
+    method: define_tests
 
   # keeper.hub:security_scan
   - name: security_scan

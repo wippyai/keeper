@@ -96,3 +96,15 @@ entries:
         - registry.resolution.get
         - hub.auth.status
       effect: allow
+
+  - name: admin_service_states
+    kind: security.policy
+    meta:
+      comment: Allow the Hub install worker to read the states of the supervised services and to follow their changes.
+    groups: []
+    policy:
+      resources: supervisor
+      actions:
+        - system.read
+        - events.subscribe
+      effect: allow

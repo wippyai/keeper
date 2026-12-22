@@ -2278,7 +2278,7 @@ local function define_tests()
                     table.insert(steps, row.step .. ":" .. row.status)
                 end
                 test.eq(table.concat(steps, ","),
-                    "validation:planned,governance:planned,migrations:planned,bootloaders:planned")
+                    "validation:planned,governance:planned,migrations:planned,bootloaders:planned,services:planned")
             end)
 
             it("commits the dependency through governance without filesystem state", function()
@@ -7937,7 +7937,7 @@ local function define_tests()
                 for _, row in ipairs(out.execution or {}) do
                     table.insert(steps, row.step .. ":" .. row.status)
                 end
-                test.eq(table.concat(steps, ","), "validation:planned,governance:planned,bootloaders:planned")
+                test.eq(table.concat(steps, ","), "validation:planned,governance:planned,bootloaders:planned,services:planned")
             end)
 
             it("validates a contract boundary supplied by another root atomically", function()
@@ -8481,7 +8481,7 @@ local function define_tests()
                 test.not_nil(out.execution)
                 -- Migrations run by default: installed code never outruns its
                 -- schema, and the changed modules' bootloaders run after them.
-                test.eq(#out.execution, 4)
+                test.eq(#out.execution, 5)
                 test.eq(out.execution[1].step, "validation")
                 test.eq(out.execution[1].status, "ok")
                 test.eq(out.execution[2].step, "governance")
@@ -8490,6 +8490,8 @@ local function define_tests()
                 test.eq(out.execution[3].status, "ok")
                 test.eq(out.execution[4].step, "bootloaders")
                 test.eq(out.execution[4].status, "ok")
+                test.eq(out.execution[5].step, "services")
+                test.eq(out.execution[5].status, "ok")
             end)
 
             it("returns an ordered ok ledger on a successful uninstall", function()
@@ -9370,6 +9372,7 @@ local function define_tests()
                     uuid = fake_uuid(),
                     process = fake_process({}),
                     governance = gov,
+                    services = opts.services,
                     planner = no_requirements_planner(),
                     funcs = {
                         new = function()
@@ -9509,6 +9512,78 @@ local function define_tests()
                 test.eq(execution["3"].status, "ok")
                 test.eq(execution["4"].step, "bootloaders")
                 test.eq(execution["4"].status, "failed")
+            end)
+
+            local function services_leaving(stopped, stopped_err)
+                local before = { running = { "app:db" }, automatic = { "app:db" } }
+                local seen = {} :: any
+                return {
+                    running = function() return before, nil end,
+                    stopped_since = function(earlier)
+                        seen.compared_with_before = earlier == before
+                        return stopped, stopped_err
+                    end,
+                }, seen
+            end
+
+            it("fails the install when services do not run after it, names them and keeps the installed version", function()
+                for _, args in ipairs({
+                    { component = "wippy/foo", version = "v1.3.0" },
+                    { dependencies = { { id = "app.deps:foo", component = "wippy/foo", version = "v1.3.0" } } },
+                }) do
+                    local services, seen = services_leaving({ "app:cache", "app:db" })
+                    local svc, record = bootloader_install({ module_version = "v1.3.0", services = services })
+
+                    local out, err = svc:install(args, { actor_id = "admin-1" })
+
+                    test.is_nil(out)
+                    test.is_true(seen.compared_with_before)
+                    test.eq(err_code(err), "SERVICES_STOPPED")
+                    test.eq(err_message(err), "The update is installed, but these services are not running: "
+                        .. "app:cache, app:db. Restart the application to complete it.")
+                    test.eq(table.concat(record.sequence, ","), "migrations,bootloaders")
+                    test.eq(record.gov_state.restore_calls or 0, 0)
+                    local details = err_details(err)
+                    test.eq(details.installed, true)
+                    test.eq(table.concat(details.services, ","), "app:cache,app:db")
+                    test.eq(details.execution["2"].status, "ok")
+                    test.eq(details.execution["5"].step, "services")
+                    test.eq(details.execution["5"].status, "failed")
+                end
+            end)
+
+            it("reports the services step when every service runs after the install", function()
+                local svc = bootloader_install({ module_version = "v1.3.0", services = services_leaving({}) })
+
+                local out, err = svc:install({ component = "wippy/foo", version = "v1.3.0" }, { actor_id = "admin-1" })
+
+                test.is_nil(err)
+                test.eq(step_by_name(out.execution, "services").status, "ok")
+            end)
+
+            it("says so when the services cannot be checked after the install", function()
+                local services = services_leaving(nil, errors.new({ kind = errors.TIMEOUT, message = "no answer" }))
+                local svc, record = bootloader_install({ module_version = "v1.3.0", services = services })
+
+                local out, err = svc:install({ component = "wippy/foo", version = "v1.3.0" }, { actor_id = "admin-1" })
+
+                test.is_nil(out)
+                test.eq(err_code(err), "SERVICES_UNCONFIRMED")
+                test.contains(err_message(err), "could not be confirmed that all services run")
+                test.contains(err_details(err).service_error.message, "no answer")
+                test.eq(record.gov_state.restore_calls or 0, 0)
+            end)
+
+            it("changes nothing when the services cannot be read before the install", function()
+                local svc, record = bootloader_install({ module_version = "v1.3.0", services = {
+                    running = function() return nil, errors.new({ kind = errors.UNAVAILABLE, message = "no states" }) end,
+                } })
+
+                local out, err = svc:install({ component = "wippy/foo", version = "v1.3.0" }, { actor_id = "admin-1" })
+
+                test.is_nil(out)
+                test.contains(err_message(err), "no states")
+                test.eq(record.gov_state.publish_calls or 0, 0)
             end)
 
             it("runs no bootloader when the install leaves every module as it was", function()
