@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: app
+
+entries:
+  - name: db
+    kind: db.sql.sqlite
+    meta:
+      comment: Database of the usage records; the postgres profile replaces it
+    file: ":memory:"
+
+  - name: processes
+    kind: process.host
+    lifecycle:
+      auto_start: true
+
+  - name: gateway
+    kind: http.service
+    meta:
+      comment: Test HTTP service
+    addr: :19098
+    lifecycle:
+      auto_start: true
+
+  - name: api
+    kind: http.router
+    meta:
+      comment: Test API router
+      server: gateway
+    prefix: /api/v1
+
+  - name: env_storage
+    kind: env.storage.memory
+
+  - name: dep.keeper.usage
+    kind: ns.dependency
+    meta:
+      description: Module under test
+    component: keeper/usage
+    version: "*"
+    parameters:
+      - name: api_router
+        value: app:api
+      - name: ui_server
+        value: app:gateway
+
+  - name: dep.wippy.usage
+    kind: ns.dependency
+    meta:
+      description: Token usage records
+    component: wippy/usage
+    version: "*"
+    parameters:
+      - name: target_db
+        value: app:db
+
+  - name: dep.wippy.migration
+    kind: ns.dependency
+    component: wippy/migration
+    version: "*"
+    parameters:
+      - name: app_db
+        value: app:db
+
+  - name: dep.wippy.bootloader
+    kind: ns.dependency
+    component: wippy/bootloader
+    version: "*"
+    parameters:
+      - name: application_host
+        value: app:processes
+      - name: env_storage
+        value: app:env_storage
+
+  - name: dep.wippy.test
+    kind: ns.dependency
+    component: wippy/test
+    version: "*"
+
+  - name: reports_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: keeper_usage
+      comment: The usage reports on the database of the application
+    source: file://reports_test.lua
+    modules: [sql, time, uuid]
+    imports:
+      test: wippy.test:test
+      time_utils: keeper.usage.api:time_utils
+      token_usage_repo: wippy.usage:token_usage_repo
+    method: define_tests

@@ -1,0 +1,27 @@
+directories:
+    modules: .wippy
+    src: .
+modules:
+    - name: keeper/usage
+      version: 0.1.1
+    - name: wippy/bootloader
+      version: 0.3.18
+      hash: c7e71b358539b450b49b55e725f60f2dac8218e1c596cf3a473ce71e36b10a9b
+    - name: wippy/llm
+      version: 0.5.34
+      hash: f84e5379db9976435a98e4b296a769f2fe60f57b88cec6170e5db92e45d58360
+    - name: wippy/migration
+      version: 0.3.29
+      hash: ac116df297b54599a3169a836fcf7035f357974bdea1b0ac69e01b51107ce306
+    - name: wippy/security
+      version: 0.4.3
+      hash: f636859979e88b23647a78fb9aa8a553799de18750b0fb5fb085cbe21542c86c
+    - name: wippy/terminal
+      version: 0.4.6
+      hash: aa0c92b85c0dc2c96f00119a7eaa1ced569a2ac8899514d432aef0c910e73e63
+    - name: wippy/test
+      version: 0.4.25
+      hash: 7f173a9347ae2bc24ac01f9247696124cac6350b6c499e1d8a78950b49e45bae
+    - name: wippy/usage
+      version: 0.3.29
+      hash: b47c93fc51481847df12a8f533cd9cc2b7a42f0966d20d6e9819ef40692b4015

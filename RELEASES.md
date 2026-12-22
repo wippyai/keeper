@@ -1,5 +1,11 @@
 # Release Notes
 
+## keeper/usage 0.1.4
+
+The usage reports read through `wippy/usage`, so the report over time works on
+PostgreSQL as well as on SQLite. The models of the usage page show their title
+and provider when the application has a model catalogue.
+
 ## keeper/keeper 0.5.141
 
 The endpoint test tool takes a path that starts with one slash, such as

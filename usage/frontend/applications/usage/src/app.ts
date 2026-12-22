@@ -6,29 +6,6 @@ import { createAppRouter } from './router'
 import './styles.css'
 import './tailwind.css'
 
-// Honor `?theme=light|dark` URL parameter (or `KEEPER_THEME` localStorage).
-// styles.css applies dark via `[data-theme="dark"]` OR media query when
-// `[data-theme="light"]` is NOT set.
-function applyThemeOverride() {
-  let theme: string | null = null
-  try {
-    theme = new URL(window.location.href).searchParams.get('theme')
-  } catch {}
-  if (!theme) {
-    try {
-      theme = new URL(window.parent.location.href).searchParams.get('theme')
-    } catch {}
-  }
-  if (!theme) {
-    try { theme = localStorage.getItem('@keeper/theme') } catch {}
-  }
-  if (theme === 'light' || theme === 'dark') {
-    document.documentElement.setAttribute('data-theme', theme)
-    try { localStorage.setItem('@keeper/theme', theme) } catch {}
-  }
-}
-applyThemeOverride()
-
 export async function createUsageApp() {
   const config = await window.$W.config()
   const hostApi = await window.$W.host()
@@ -50,7 +27,8 @@ export async function createUsageApp() {
     },
   )
 
-  const initialPath: string = config.context?.route || '/'
+  const configWithPath = config as typeof config & { path?: string }
+  const initialPath: string = config.context?.route ?? configWithPath.path ?? '/'
 
   const app = createApp(App)
   app.provide(HOST_API, hostApi)

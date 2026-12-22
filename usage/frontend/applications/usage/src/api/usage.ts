@@ -39,6 +39,27 @@ export interface ByTimeResponse {
 export interface ModelUsage extends TokenTotals {
   model_id: string
   percentage: number
+  title?: string
+  description?: string
+  provider?: string
+  provider_id?: string
+  provider_profile_id?: string
+  provider_model?: string
+}
+
+export interface ModelDescriptor {
+  name: string
+  title: string
+  description?: string
+  provider?: string
+  provider_id?: string
+  provider_profile_id?: string
+  provider_model?: string
+}
+
+export interface ModelsByNameResponse {
+  success: boolean
+  models: Record<string, ModelDescriptor>
 }
 
 export interface ByModelResponse {
@@ -91,4 +112,13 @@ export async function getUsageByModel(api: Api, period = 'today', startTime?: nu
 export async function getUsageByUser(api: Api, period = 'today', startTime?: number, endTime?: number): Promise<ByUserResponse> {
   const { data } = await api.get<ByUserResponse>('/api/v1/keeper/usage/by-user', { params: periodParams(period, startTime, endTime) })
   return data
+}
+
+export async function getModelsByName(api: Api, modelIds: string[]): Promise<Record<string, ModelDescriptor>> {
+  if (!modelIds.length) return {}
+  const { data } = await api.get<ModelsByNameResponse>('/api/v1/models/by-name', {
+    params: { models: modelIds.join(',') },
+  })
+  if (!data?.success) return {}
+  return data.models || {}
 }

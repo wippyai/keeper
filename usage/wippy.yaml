@@ -1,6 +1,6 @@
 organization: keeper
 module: usage
-version: 0.1.1
+version: 0.1.4
 description: "See which AI models are used and how many tokens they take."
 license: MPL-2.0
 repository: https://github.com/wippyai/module-keeper
