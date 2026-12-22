@@ -53,16 +53,18 @@ local function is_up(state: any): boolean
 end
 
 -- The expected services that are not up, by id, and whether the supervisor is
--- still at work on one of them: it is stopping, or not registered yet.
+-- still at work on one of them: it is stopping, or not registered again yet. A
+-- new entry counts once the supervisor holds it: not every kind that declares a
+-- lifecycle is a service.
 local function read(deps: any, expected: any)
     local states, states_err = deps.system.supervisor.states()
     if not states then return nil, false, states_err end
     local by_id = {}
     for _, state in ipairs(states) do by_id[state.id] = state end
     local down, moving = {}, false
-    for id in pairs(expected) do
+    for id, ran in pairs(expected) do
         local state = by_id[id]
-        if not state or not is_up(state) then
+        if (state or ran) and not (state and is_up(state)) then
             down[id] = state and state.status or "missing"
             if down[id] == "missing" or down[id] == "stopping" then moving = true end
         end
@@ -113,7 +115,7 @@ function M.stopped_since(earlier: any, given: Deps?)
         if found.declared[id] then expected[id] = true end
     end
     for id in pairs(found.ids) do
-        if not earlier.automatic[id] then expected[id] = true end
+        if not earlier.automatic[id] and not expected[id] then expected[id] = false end
     end
     local down, moving, read_err = read(deps, expected)
     if down and moving then down, read_err = settle(deps, expected, found.declared) end

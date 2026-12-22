@@ -8481,7 +8481,7 @@ local function define_tests()
                 test.not_nil(out.execution)
                 -- Migrations run by default: installed code never outruns its
                 -- schema, and the changed modules' bootloaders run after them.
-                test.eq(#out.execution, 4)
+                test.eq(#out.execution, 5)
                 test.eq(out.execution[1].step, "validation")
                 test.eq(out.execution[1].status, "ok")
                 test.eq(out.execution[2].step, "governance")
@@ -8490,6 +8490,8 @@ local function define_tests()
                 test.eq(out.execution[3].status, "ok")
                 test.eq(out.execution[4].step, "bootloaders")
                 test.eq(out.execution[4].status, "ok")
+                test.eq(out.execution[5].step, "services")
+                test.eq(out.execution[5].status, "ok")
             end)
 
             it("returns an ordered ok ledger on a successful uninstall", function()

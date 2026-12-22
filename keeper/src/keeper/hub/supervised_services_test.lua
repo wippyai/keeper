@@ -110,10 +110,16 @@ local function define_tests()
             test.eq(app.limit, 10000)
         end)
 
-        test.it("names a new service that the supervisor never took over", function()
-            local app = application({ entries = { service("app:db"), service("app:new") }, expires = true,
-                readings = { { ["app:db"] = "running" } } })
-            test.eq(stopped(app), "app:new")
+        test.it("leaves out a new entry whose kind the supervisor does not hold", function()
+            local app = application({ entries = { service("app:db"), { id = "app:env", kind = "env.storage.memory",
+                data = { lifecycle = { auto_start = true } } } }, readings = { { ["app:db"] = "running" } } })
+            test.eq(stopped(app), "")
+            test.is_nil(app.subscribed)
+        end)
+
+        test.it("names a service that ran before and is not registered again", function()
+            local app = application({ entries = { service("app:db") }, expires = true, readings = { {} } })
+            test.eq(stopped(app), "app:db")
         end)
     end)
 
