@@ -2,11 +2,10 @@ local registry = require("registry")
 local yaml = require("yaml")
 local engine = require("engine")
 
--- Build a single-entry YAML document for the clone.
--- We emit a top-level map with kind + meta + the agent fields, mirroring
--- how an entry is shaped inside an `_index.yaml` file. The engine's create
--- op accepts that document via `file_text`.
-local function build_yaml(new_id, source_entry, mods)
+-- Build the text of the clone in the form that the engine's create op takes:
+-- a <definition> block with a top-level map of kind + meta + the agent fields,
+-- mirroring how an entry is shaped inside an `_index.yaml` file.
+local function build_file_text(new_id, source_entry, mods)
     local _, name = new_id:match("^([^:]+):([^:]+)$")
     if not name then
         return nil, "new_agent_id must be in 'namespace:name' form"
@@ -49,7 +48,7 @@ local function build_yaml(new_id, source_entry, mods)
 
     local text, err = yaml.encode(doc)
     if err then return nil, "yaml.encode: " .. tostring(err) end
-    return text
+    return "<definition>\n" .. text .. "\n</definition>"
 end
 
 local function handler(params)
@@ -78,7 +77,7 @@ local function handler(params)
         return { success = false, error = "Target id already exists: " .. params.new_agent_id }
     end
 
-    local file_text, ye = build_yaml(params.new_agent_id, source, params.modifications)
+    local file_text, ye = build_file_text(params.new_agent_id, source, params.modifications)
     if not file_text then
         return { success = false, error = ye }
     end
@@ -90,7 +89,7 @@ local function handler(params)
         file_text = file_text,
     })
     if not result then
-        return { success = false, error = "Stage failed: " .. tostring(err) }
+        return { success = false, error = "Stage failed: " .. err.message }
     end
 
     return {

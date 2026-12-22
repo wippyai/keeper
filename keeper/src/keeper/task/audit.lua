@@ -151,7 +151,7 @@ function M._wrap_with_ctx(cfg, fn, audit_ctx)
         local fields = { execution_ms = duration }
         if err then
             fields.status        = "failed"
-            fields.error_message = type(err) == "string" and err or stringify(err)
+            fields.error_message = type(err) == "table" and stringify(err) or tostring(err)
         else
             fields.status = "passed"
         end

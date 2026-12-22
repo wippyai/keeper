@@ -27,7 +27,7 @@ local function define_tests()
             test.is_nil(out)
             test.not_nil(err)
             test.is_true(
-                err:find("Failed to load entry") ~= nil,
+                tostring(err):find("Failed to load entry") ~= nil,
                 "error should mention failure to load entry"
             )
         end)
@@ -46,4 +46,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

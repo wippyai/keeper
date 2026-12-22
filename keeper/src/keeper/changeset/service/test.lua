@@ -422,6 +422,35 @@ source: file://fake.lua
             end
         end)
 
+        it("shows the entries of a changeset on a branch with a chosen name", function()
+            local ws, open_err = open_lib.run({
+                title        = "Diff Named Branch",
+                kind         = consts.KINDS.MANUAL,
+                actor_id     = "test.diff.actor",
+                state_branch = "named-" .. uuid.v7(),
+            })
+            test.is_nil(open_err)
+            track(ws)
+
+            local entry_id = "test.workspace.diff:entry_" .. uuid.v7()
+            local _, err = edit_lib.run({
+                changeset_id = ws.changeset_id,
+                kind         = edit_lib.KINDS.REGISTRY_SET,
+                entry        = {
+                    id         = entry_id,
+                    kind       = "registry.entry",
+                    definition = "name: named\nkind: registry.entry\n",
+                },
+            })
+            test.is_nil(err)
+
+            local changes, derr = diff.compute(ws.changeset_id)
+            test.is_nil(derr)
+            test.eq(#changes.registry, 1)
+            test.eq(changes.registry[1].target, entry_id)
+            test.eq(changes.registry[1].op, consts.OPS.CREATE)
+        end)
+
         it("surfaces a registry_set with only a definition as a single definition-part row", function()
             local ws, _ = open_lib.run({
                 title    = "Diff Registry Create Definition Only",

@@ -1,6 +1,6 @@
 organization: keeper
 module: keeper
-version: 0.5.139
+version: 0.5.140
 description: "See how the workspace runs, read its logs and manage its modules."
 license: MPL-2.0
 repository: https://github.com/wippyai/keeper

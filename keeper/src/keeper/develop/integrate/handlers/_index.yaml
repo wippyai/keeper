@@ -14,6 +14,8 @@ entries:
       handles:
         fs_prefix:
           - frontend/applications/
+        fs_pattern:
+          - ^plugins/[^/]+/frontend/applications/
         meta.type: view.page
       mode: batch
       operations:

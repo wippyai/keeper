@@ -23,7 +23,7 @@ local function handler(params)
             handler_id = handler_id,
             entry_ids  = entry_ids,
             fs_paths   = fs_paths,
-            error      = err,
+            error      = tostring(err),
         }
     end
 

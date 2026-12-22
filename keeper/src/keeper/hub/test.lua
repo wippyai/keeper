@@ -6552,6 +6552,40 @@ local function define_tests()
                 test.eq(raised.graph[1].version, "0.1.43")
             end)
 
+            it("moves an installed dependency only when a new consumer's floor excludes it", function()
+                local function helper_version(installed)
+                    local svc = planner.new({
+                        catalog = fake_catalog({
+                            ["acme/consumer"] = {
+                                {
+                                    version = "0.5.31",
+                                    dependencies = {
+                                        { org = "acme", name = "helper", version_constraint = ">=0.8.28" },
+                                    },
+                                },
+                            },
+                            ["acme/helper"] = {
+                                { version = "0.8.10" }, { version = "0.8.11" },
+                                { version = "0.9.0" }, { version = "0.9.1" },
+                            },
+                        }),
+                        registry = fake_registry(concat_entries(
+                            { root_dep("app.deps:helper", "acme/helper") },
+                            installed_module("acme/helper", {}, installed)
+                        )),
+                    }) :: any
+                    local plan, plan_err = svc:plan_install({ component = "acme/consumer" })
+                    test.is_nil(plan_err)
+                    for _, node in ipairs(plan.graph) do
+                        if node.module == "acme/helper" then return node.version end
+                    end
+                    return nil
+                end
+
+                test.eq(helper_version("0.8.10"), "0.9.1")
+                test.eq(helper_version("0.9.0"), "0.9.0")
+            end)
+
             -- The runtime marks an application's own dependency declarations as
             -- deployment roots while they stay owned by the application module.
             local function app_owned_root(id, component, version)
