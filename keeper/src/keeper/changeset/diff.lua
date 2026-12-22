@@ -59,7 +59,9 @@ end
 function M.registry_diff(changeset_id)
     if not changeset_id then return nil, consts.ERRORS.MISSING_REQUIRED .. ": changeset_id" end
 
-    local branch = consts.branch_for(changeset_id)
+    local changeset, cs_err = repo.get_changeset(changeset_id)
+    if not changeset then return nil, cs_err end
+    local branch = changeset.state_branch
 
     local db, err = sql.get(consts.DATABASE.RESOURCE_ID)
     if err then return nil, consts.ERRORS.DB_ERROR .. ": " .. tostring(err) end

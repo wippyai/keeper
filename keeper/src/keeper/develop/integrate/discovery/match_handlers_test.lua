@@ -169,4 +169,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

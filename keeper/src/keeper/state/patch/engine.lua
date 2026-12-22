@@ -153,13 +153,20 @@ local function perform_text_replacement(content: string, old_str: string, new_st
     return result, nil
 end
 
+-- A closing tag at the start of a line ends the block; an indented one is text of a YAML value.
+local function find_definition_end(file_text)
+    local newline = file_text:find("\n</definition>", 1, true)
+    if newline then return newline + 1 end
+    return file_text:find("</definition>", 1, true)
+end
+
 local function parse_file_text(file_text)
     if not file_text or file_text == "" then
         return nil, nil, "file_text is empty"
     end
 
     local def_start = file_text:find("<definition>", 1, true)
-    local def_end = file_text:find("</definition>", 1, true)
+    local def_end = find_definition_end(file_text)
     if not def_start or not def_end then
         return nil, nil, "file_text missing <definition> tags"
     end

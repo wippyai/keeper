@@ -402,6 +402,7 @@ entries:
       function_config: keeper.state.tools:function_config
       get_entries: keeper.state.tools:get_entries
       gov_consts: keeper.gov:consts
+      materialize: keeper.state.persist:materialize
       push: keeper.state.tools:push
       reset: keeper.state.tools:reset
       state_consts: keeper.state:consts

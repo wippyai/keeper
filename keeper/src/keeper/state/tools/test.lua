@@ -12,6 +12,7 @@ local push = require("push")
 local entry_lib = require("entry_lib")
 local function_config = require("function_config")
 local gov_consts = require("gov_consts")
+local materialize = require("materialize")
 local state_reader = require("state_reader")
 local changeset_repo = require("changeset_repo")
 local changeset_consts = require("changeset_consts")
@@ -660,6 +661,47 @@ entries:
                 test.eq(result.state_branch, branch_name)
                 test.eq(#result.applied, 1)
 
+                changeset_repo.drop_changeset(result.changeset_id, branch_name)
+            end)
+
+            it("takes a definition whose text shows the tags and a definition on a single line", function()
+                local suffix = uuid.v4():sub(1, 8)
+                local branch_name = "test-definition-tags-" .. suffix
+                local shown = "app.definition_tags:shown_" .. suffix
+                local single = "app.definition_tags:single_" .. suffix
+                local prompt = "Write <definition> first:\n<definition>\nname: x\n</definition>\nThen stop."
+                local before = gov_consts.get_managed_namespaces()
+                local _, set_err = gov_consts.set_managed_namespaces({ "app" })
+                test.is_nil(set_err)
+
+                local result = apply.handler({
+                    branch = branch_name,
+                    title = "definition tags",
+                    patches = {
+                        {
+                            target = "entry", op = "create", id = shown,
+                            file_text = "<definition>\nname: shown_" .. suffix .. "\nkind: registry.entry\nprompt: |-\n  " ..
+                                prompt:gsub("\n", "\n  ") .. "\n</definition>\n",
+                        },
+                        {
+                            target = "entry", op = "create", id = single,
+                            file_text = "<definition>{ name: single_" .. suffix .. ", kind: registry.entry, prompt: Stop. }</definition>",
+                        },
+                    },
+                })
+                local _, restore_err = gov_consts.set_managed_namespaces(before)
+                test.is_nil(restore_err)
+                test.not_nil(result)
+                test.eq(result.ok, true, tostring(result.errors and result.errors[1] and result.errors[1].message))
+
+                for id, expected in pairs({ [shown] = prompt, [single] = "Stop." }) do
+                    local entries, read_err = state_reader.for_branch(branch_name, "main"):with_entries(id):include_chunks():all()
+                    test.is_nil(read_err)
+                    test.eq(#entries, 1)
+                    local entry, entry_err = materialize.state_entry_to_registry(entries[1])
+                    test.is_nil(entry_err)
+                    test.eq(entry.data.prompt, expected)
+                end
                 changeset_repo.drop_changeset(result.changeset_id, branch_name)
             end)
 

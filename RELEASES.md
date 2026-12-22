@@ -1,5 +1,15 @@
 # Release Notes
 
+## keeper/keeper 0.5.140
+
+Cloning an agent stages the whole agent on your branch, and a refused clone
+says why.
+
+A change to a plugin's frontend starts its build, and a failed integration step
+records the text of its error.
+
+The Changes page lists the changes of a branch that has a name of its own.
+
 ## keeper/keeper 0.5.139
 
 Keeper's pages and API use one administrator check: an active account in the

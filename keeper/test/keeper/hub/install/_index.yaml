@@ -97,6 +97,7 @@ entries:
       install_request: keeper.hub.api:install_request
     method: handler
     pool:
+      type: static
       size: 4
     security:
       actor:

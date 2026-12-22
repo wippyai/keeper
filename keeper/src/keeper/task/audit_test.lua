@@ -97,6 +97,24 @@ local function define_tests()
             wipe(tid)
         end)
 
+        test.it("stores the text of an error object and the fields of an error table", function()
+            for _, case in ipairs({
+                { err = errors.new({ kind = errors.UNAVAILABLE, message = 'the "main" node is away' }),
+                    text = 'the "main" node is away' },
+                { err = { code = "BUSY" }, text = '{"code":"BUSY"}' },
+            }) do
+                local tid = fresh_task_id()
+                local _, err = audit._wrap_with_ctx({ tool = "edit" }, function() return nil, case.err end, ctx_for(tid))
+                test.eq(err, case.err)
+
+                local row = reader.latest_of_type(tid, "tool_call")
+                if not row then error("expected tool_call row") end
+                test.eq(row.error_message, case.text)
+
+                wipe(tid)
+            end
+        end)
+
         test.it("propagates raised error (no pcall wrapping)", function()
             local tid = fresh_task_id()
             local raised_ok, raised_msg = pcall(function()
@@ -116,7 +134,7 @@ local function define_tests()
             wipe(tid)
         end)
 
-        test.it("uses custom summarise() when provided", function()
+        test.it("keeps the full output when summarise() is given", function()
             local tid = fresh_task_id()
             audit._wrap_with_ctx(
                 {
@@ -131,7 +149,7 @@ local function define_tests()
 
             local row = reader.latest_of_type(tid, "tool_call")
             if not row then error("expected tool_call row") end
-            test.eq(row.result_summary, "loaded 12 entries")
+            test.eq(row.result_summary, '{"count":12}')
 
             wipe(tid)
         end)
@@ -203,4 +221,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }
