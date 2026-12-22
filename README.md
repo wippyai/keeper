@@ -42,7 +42,7 @@ bind Keeper to their own runtime resources without editing Keeper entries:
 
 - `keeper:api_router` defaults to `app:api` and is applied to Keeper HTTP APIs.
 - `keeper:app_db` defaults to `app:db` and is used for Keeper app-owned tables.
-- `keeper:admin_scope` defaults to `app.security:admin`.
+- `keeper:admin_scope` is required and has no default; it names the group whose active accounts administer Keeper.
 - `keeper:env_storage` defaults to `app.env:store` and stores Keeper settings and MCP flags.
 - `keeper:public_gateway` defaults to `app:gateway` and hosts the Keeper MCP HTTP router.
 - `keeper:mcp_route` defaults to `/keeper-mcp/` and controls the MCP client path.

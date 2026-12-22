@@ -1,15 +1,7 @@
 local registry = require("registry")
+local classes = require("classes")
 
 local M = {}
-
-local function has_class(entry, class_name)
-    local class = entry and entry.meta and entry.meta.class
-    if type(class) ~= "table" then return false end
-    for _, value in ipairs(class) do
-        if value == class_name then return true end
-    end
-    return false
-end
 
 local function truthy(value)
     if value == true then return true end
@@ -27,9 +19,9 @@ local function short_agent(entry, opts)
         title = meta.title or "",
         comment = meta.comment or "",
         icon = meta.icon or "",
-        class = meta.class or {},
+        class = (classes.list(meta)),
         tags = meta.tags or {},
-        public = has_class(entry, "public"),
+        public = classes.has(entry.meta, "public"),
         model = meta.model or data.model,
         order = meta.order or 500,
     }
@@ -61,8 +53,8 @@ local function list_agents(args)
     local out = {}
     for _, entry in ipairs(entries or {}) do
         if entry.meta then
-            if truthy(args.public_only) and not has_class(entry, "public") then goto continue end
-            if args.class and args.class ~= "" and not has_class(entry, args.class) then goto continue end
+            if truthy(args.public_only) and not classes.has(entry.meta, "public") then goto continue end
+            if args.class and args.class ~= "" and not classes.has(entry.meta, args.class) then goto continue end
             if args.namespace and args.namespace ~= "" then
                 local ns = entry.id:match("^([^:]+):") or ""
                 if ns ~= args.namespace and ns:sub(1, #args.namespace + 1) ~= args.namespace .. "." then
@@ -105,7 +97,7 @@ local function get_agent(args)
     if not entry.meta or entry.meta.type ~= "agent.gen1" then
         return nil, "entry is not an agent: " .. args.id
     end
-    if truthy(args.public_only) and not has_class(entry, "public") then
+    if truthy(args.public_only) and not classes.has(entry.meta, "public") then
         return nil, "agent is not public: " .. args.id
     end
     return {
@@ -125,7 +117,6 @@ function M.handler(args)
     return nil, "unsupported action: " .. tostring(action)
 end
 
-M._has_class = has_class
 M._list_agents = list_agents
 
 return M

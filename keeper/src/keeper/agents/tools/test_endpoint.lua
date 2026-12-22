@@ -17,6 +17,10 @@ local function do_handler(input)
     if not input.method or not input.path then
         return nil, "method and path are required"
     end
+    -- The path follows the host part of the address and starts with one slash.
+    if type(input.path) ~= "string" or not input.path:find("^/[^/]") and input.path ~= "/" then
+        return nil, 'path must start with one "/" and name an endpoint, e.g. /api/state/entries'
+    end
 
     local actor = security.actor()
     local scope = security.scope()

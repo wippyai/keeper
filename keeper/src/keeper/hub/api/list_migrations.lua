@@ -1,6 +1,7 @@
 local http = require("http")
 local hub_service = require("hub_service")
 local api_http = require("api_http")
+local admin_http = require("admin_http")
 
 local function query_entry_ids(req)
     local raw = req:query("entry_ids")
@@ -19,7 +20,7 @@ local function handler()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
 
-    if not api_http.require_actor(res) then return end
+    if not admin_http.require_admin(res) then return end
 
     local result, service_err = hub_service.list_migrations({
         component = req:query("component"),

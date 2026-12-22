@@ -240,6 +240,8 @@ entries:
       - funcs
       - logger
     imports:
+      cs_consts: keeper.changeset:consts
+      cs_repo: keeper.changeset.persist:repo
       git_consts: keeper.git:consts
       push_policy: keeper.git.flows:push_policy
     
@@ -288,6 +290,7 @@ entries:
       suite: git
     source: file://push_test.lua
     imports:
+      cs_repo: keeper.changeset.persist:repo
       git_consts: keeper.git:consts
       push_flow: keeper.git.flows:push
       test: wippy.test:test

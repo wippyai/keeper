@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: app.keeper_probe
+
+entries:
+  - name: router
+    kind: http.router
+    meta: {server: app:gateway}
+    prefix: /api/keeper-probe
+
+  - name: seen
+    kind: function.lua
+    meta: {comment: Answers with what the request carried}
+    source: file://endpoints.lua
+    method: seen
+    modules: [http]
+    pool: {size: 1}
+
+  - name: seen.endpoint
+    kind: http.endpoint
+    meta: {router: app.keeper_probe:router}
+    method: GET
+    path: /seen
+    func: app.keeper_probe:seen
+
+  - name: away
+    kind: function.lua
+    meta: {comment: Redirects to the first endpoint}
+    source: file://endpoints.lua
+    method: away
+    modules: [http]
+    pool: {size: 1}
+
+  - name: away.endpoint
+    kind: http.endpoint
+    meta: {router: app.keeper_probe:router}
+    method: GET
+    path: /away
+    func: app.keeper_probe:away
+
+  - name: allow
+    kind: security.policy
+    policy: {resources: '*', actions: '*', effect: allow}
+
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: keeper_probe
+      comment: The endpoint test tool takes a path with one leading slash
+    source: file://test.lua
+    method: define_tests
+    modules: [funcs, security]
+    imports:
+      test: wippy.test:test
+    pool: {size: 1}

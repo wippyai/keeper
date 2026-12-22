@@ -13,6 +13,7 @@ local sql = require("sql")
 local hash = require("hash")
 local json = require("json")
 local env = require("env")
+local logger = require("logger")
 local consts = require("mcp_consts")
 local token_store = require("mcp_tokens")
 local authorizer = require("mcp_authorize")
@@ -22,6 +23,7 @@ local ENABLED_ENV = "keeper.mcp:enabled"
 local PUBLIC_API_URL_ENV = "PUBLIC_API_URL"
 local MCP_SESSION_SCOPE = "keeper.mcp.security:session"
 local MCP_ROOT_SCOPE = "keeper.mcp.security:root"
+local ADMIN_LOOKUP_FAILED = "KEEPER_ADMIN_LOOKUP_FAILED"
 
 local M = {}
 
@@ -90,6 +92,15 @@ function M.extract_token(req)
     return nil
 end
 
+-- The accounts could not be read, so nobody is known to be or not to be an administrator.
+local function lookup_error(message: string)
+    return errors.new({
+        message = message,
+        kind = errors.UNAVAILABLE,
+        details = { code = ADMIN_LOOKUP_FAILED },
+    })
+end
+
 -- Confirms a user_id exists in app_users and is a member of the configured
 -- admin group. Returns (true, nil) on success, (false, reason)
 -- otherwise. Centralized so every surface that trusts a bearer to impersonate
@@ -102,7 +113,7 @@ function M.verify_admin_user(user_id)
     if not scope_id then return false, scope_err end
 
     local db, db_err = sql.get(consts.db_id())
-    if db_err then return false, "db unavailable: " .. tostring(db_err) end
+    if db_err then return false, lookup_error("db unavailable: " .. tostring(db_err)) end
 
     local rows, q_err = sql.builder.select("u.user_id")
         :from("app_users u")
@@ -115,7 +126,7 @@ function M.verify_admin_user(user_id)
         :query()
     db:release()
 
-    if q_err then return false, "admin lookup failed: " .. tostring(q_err) end
+    if q_err then return false, lookup_error("admin lookup failed: " .. tostring(q_err)) end
     if not rows or #rows == 0 then
         return false, "not an active admin user: " .. tostring(user_id)
     end
@@ -152,8 +163,8 @@ function M.session_from_token(token)
     if err then return nil, err end
     if not session then return nil, "invalid token" end
 
-    local ok, subject_err = authorizer.validate_subject(session)
-    if not ok then return nil, subject_err end
+    local ok, owner_err = M.verify_admin_user(session.identity)
+    if not ok then return nil, consts.config_error_message(owner_err) end
     local _, actor_err = M.admin_actor(session)
     if actor_err then return nil, actor_err end
     return session, nil
@@ -244,6 +255,15 @@ function M.admin_failure(err)
             code = err.code,
             error = "Keeper configuration incomplete",
             details = err,
+        }
+    end
+    if errors.is(err, errors.UNAVAILABLE) then
+        -- Named here: a logger named while the library loads writes nothing from an endpoint.
+        logger:named("keeper.mcp.auth"):error("administrator check failed", { error = tostring(err) })
+        return 503, {
+            success = false,
+            code = ADMIN_LOOKUP_FAILED,
+            error = "Keeper could not check the administrator account",
         }
     end
     return 403, {

@@ -13,21 +13,21 @@ local function define_tests()
             local out, err = call_fn({ agent_id = "any" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("task required") ~= nil)
+            test.is_true(tostring(err):find("task required") ~= nil)
         end)
 
         test.it("errors when task is empty string", function()
             local out, err = call_fn({ task = "", agent_id = "any" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("task required") ~= nil)
+            test.is_true(tostring(err):find("task required") ~= nil)
         end)
 
         test.it("errors when agent_id is missing", function()
             local out, err = call_fn({ task = "do something" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("agent_id required") ~= nil)
+            test.is_true(tostring(err):find("agent_id required") ~= nil)
         end)
 
         test.it("errors when task_id is not set in ctx", function()
@@ -39,11 +39,11 @@ local function define_tests()
             test.is_nil(out)
             test.not_nil(err)
             test.is_true(
-                err:find("task_id not set") ~= nil,
-                "error should mention task_id not set"
+                tostring(err):find("no task_id in ctx", 1, true) ~= nil,
+                "error should name the missing task_id"
             )
         end)
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

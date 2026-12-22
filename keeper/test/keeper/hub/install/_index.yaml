@@ -10,7 +10,7 @@ entries:
       comment: Hub install request lifetime against a real HTTP client that disconnects mid-install.
     source: file://test.lua
     method: define_tests
-    modules: [http_client, json, process, channel, time]
+    modules: [http_client, json, process, channel, time, funcs, security]
     imports:
       test: wippy.test:test
       api_test: keeper.tests:api_test
@@ -97,6 +97,7 @@ entries:
       install_request: keeper.hub.api:install_request
     method: handler
     pool:
+      type: static
       size: 4
     security:
       actor:
@@ -107,6 +108,26 @@ entries:
         - app.hub_install:stub_endpoint_config
         - app.hub_install:stub_endpoint_lock
         - app.hub_install:stub_endpoint_report
+
+  - name: stub_call
+    kind: function.lua
+    meta:
+      comment: Runs a change for a Lua caller, as the dependency tool does, with the stub worker.
+    source: file://stub_call.lua
+    imports:
+      install_request: keeper.hub.api:install_request
+    method: handler
+    pool:
+      size: 2
+
+  - name: allow
+    kind: security.policy
+    meta:
+      comment: Gives the fixture caller of the dependency tool the full runtime scope of a root MCP session.
+    policy:
+      resources: '*'
+      actions: '*'
+      effect: allow
 
   - name: stub_endpoint.route
     kind: http.endpoint

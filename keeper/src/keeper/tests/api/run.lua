@@ -2,6 +2,7 @@ local http = require("http")
 local funcs = require("funcs")
 local time = require("time")
 local registry = require("registry")
+local admin_http = require("admin_http")
 
 type TestEvent = unknown
 type TestMessage = {
@@ -20,6 +21,7 @@ local function handler()
     if not res or not req then
         return nil, "Failed to create HTTP context"
     end
+    if not admin_http.require_admin(res) then return end
 
     res:set_transfer(http.TRANSFER.CHUNKED)
     res:set_status(200)

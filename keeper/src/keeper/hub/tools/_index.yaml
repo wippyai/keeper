@@ -112,6 +112,7 @@ entries:
       audit: keeper.task:audit
       helpers: keeper.hub.tools:helpers
       hub_service: keeper.hub:service
+      install_request: keeper.hub.api:install_request
       planner: keeper.hub:planner
       requirement_fill: keeper.hub:requirement_fill
     method: handler

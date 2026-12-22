@@ -1,5 +1,4 @@
 local registry = require("registry")
-local sql = require("sql")
 
 local consts = require("mcp_consts")
 
@@ -375,59 +374,6 @@ function M.filter_matches(filter, entry_id, tags)
         if not any then return false end
     end
 
-    return true
-end
-
-function M.validate_subject(session)
-    if not session or not session.identity or session.identity == "" then
-        return false, "MCP session identity required"
-    end
-    if session.internal_root == true then return true end
-
-    local db, db_err = sql.get(consts.db_id())
-    if db_err then return false, "db unavailable: " .. tostring(db_err) end
-    local rows, q_err = sql.builder.select("user_id", "status")
-        :from("app_users")
-        :where("user_id = ?", session.identity)
-        :limit(1)
-        :run_with(db)
-        :query()
-
-    if q_err then
-        db:release()
-        return false, "user lookup failed: " .. tostring(q_err)
-    end
-    if not rows or #rows == 0 then
-        db:release()
-        return false, "MCP token subject not found: " .. tostring(session.identity)
-    end
-    if rows[1].status ~= "active" then
-        db:release()
-        return false, "MCP token subject is not active: " .. tostring(session.identity)
-    end
-
-    if M.scope_set(session)[ROOT_SCOPE] == true then
-        local admin_scope_id, scope_err = consts.admin_scope_id_checked()
-        if not admin_scope_id then
-            db:release()
-            return false, consts.config_error_message(scope_err)
-        end
-        local admin_rows, admin_err = sql.builder.select("user_id")
-            :from("app_user_groups")
-            :where("user_id = ?", session.identity)
-            :where("group_id = ?", admin_scope_id)
-            :limit(1)
-            :run_with(db)
-            :query()
-        db:release()
-        if admin_err then return false, "admin lookup failed: " .. tostring(admin_err) end
-        if not admin_rows or #admin_rows == 0 then
-            return false, "MCP root token subject is not admin: " .. tostring(session.identity)
-        end
-        return true
-    end
-
-    db:release()
     return true
 end
 

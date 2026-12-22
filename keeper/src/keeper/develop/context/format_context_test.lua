@@ -18,7 +18,7 @@ local function define_tests()
             test.is_true(out:find("alpha") ~= nil)
             test.is_true(out:find("beta") ~= nil)
             test.is_true(out:find("gamma") ~= nil)
-            test.is_true(out:find("---") ~= nil, "expected --- separator between parts")
+            test.is_true(out:find("---", 1, true) ~= nil, "expected --- separator between parts")
         end)
 
         test.it("ignores empty strings in array input", function()
@@ -27,7 +27,7 @@ local function define_tests()
             test.is_true(out:find("two") ~= nil)
             -- No extra separator run from the empty entry
             local count = 0
-            for _ in out:gmatch("---") do count = count + 1 end
+            for _ in out:gmatch("%-%-%-") do count = count + 1 end
             test.eq(count, 1, "should have exactly one --- between two real entries")
         end)
 
@@ -49,7 +49,7 @@ local function define_tests()
             test.is_true(out:find("Before") ~= nil, "leading content preserved")
             test.is_true(out:find("After") ~= nil, "trailing content preserved")
             test.is_true(out:find("=== wippy.test:test ===") ~= nil,
-                "embed should be replaced with === <id> === header + body")
+                "embed should be replaced with === <id> === header + body, got: " .. out:sub(1, 300))
         end)
 
         test.it("handles a missing entry gracefully without crashing", function()
@@ -61,4 +61,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

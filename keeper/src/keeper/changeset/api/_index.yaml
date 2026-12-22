@@ -11,8 +11,8 @@ entries:
     source: file://create_changeset.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       client: keeper.changeset:client
     method: handler
     pool:
@@ -36,8 +36,8 @@ entries:
     source: file://drop_changeset.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       client: keeper.changeset:client
     method: handler
     pool:
@@ -61,8 +61,8 @@ entries:
     source: file://edit_changeset.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       client: keeper.changeset:client
     method: handler
     pool:
@@ -87,6 +87,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       diff_render: keeper.changeset.service:diff_render
     method: handler
     pool:
@@ -111,6 +112,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       reader: keeper.changeset.service:reader
     method: handler
     pool:
@@ -135,6 +137,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       janitor: keeper.changeset.service:janitor
     method: handler
     pool:
@@ -159,6 +162,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       reader: keeper.changeset.service:reader
     method: handler
     pool:
@@ -183,6 +187,7 @@ entries:
     modules:
       - http
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       reader: keeper.changeset.service:reader
     method: handler
     pool:
@@ -206,8 +211,8 @@ entries:
     source: file://transition.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       client: keeper.changeset:client
     method: handler
     pool:

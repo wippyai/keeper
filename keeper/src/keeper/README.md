@@ -16,8 +16,11 @@ their own runtime resources without editing Keeper entries:
 
 - `keeper:api_router` routes Keeper HTTP APIs. Default: `app:api`.
 - `keeper:app_db` stores Keeper app-owned data and migrations. Default: `app:db`.
-- `keeper:admin_scope` identifies Keeper administrators. Required; bind it to
-  the host application's admin security scope.
+- `keeper:admin_scope` names the group of Keeper's administrators. Required, no
+  default. An administrator has an active account in `app_users` and is a member
+  of this group. Set the group in the application's own dependency file, as the
+  value of `admin_scope` under the component `keeper/keeper`; it takes effect
+  after a restart.
 - `keeper:env_storage` stores Keeper settings and MCP flags. Default: `app.env:store`.
 - `keeper:public_gateway` hosts the Keeper MCP HTTP router. Default: `app:gateway`.
 - `keeper:mcp_route` controls the MCP client path. Default: `/keeper-mcp/`.
@@ -69,7 +72,9 @@ Administrator**. Its catalog, dependency, and migration tools are public
 registry capabilities so an authorized administrator can discover and attach
 them to an agent. Public metadata is not an authorization grant.
 
-The host must bind `keeper:admin_scope` to its administrator security group.
+The host must bind `keeper:admin_scope` to its administrator security group;
+there is no default. Keeper's pages and API answer active accounts of
+`app_users` that are members of this group.
 Keeper injects exact discovery (`registry.get` / `registry.find`) and invocation
 (`funcs.call` / `access`) policies for the trait and its three tools into that
 group. Each tool checks its own `access` permission again at invocation, and

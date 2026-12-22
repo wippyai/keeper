@@ -12,9 +12,8 @@ entries:
     modules:
       - http
       - json
-      - security
     imports:
-      mcp_auth: keeper.mcp.auth:auth
+      admin_http: keeper.mcp.auth:admin_http
       mcp_policy: keeper.mcp.auth:policy
       mcp_tokens: keeper.mcp.auth:tokens
     method: handler
@@ -39,8 +38,8 @@ entries:
     source: file://list_scopes.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       mcp_auth: keeper.mcp.auth:auth
       mcp_policy: keeper.mcp.auth:policy
     method: handler
@@ -65,9 +64,8 @@ entries:
     source: file://list_tokens.lua
     modules:
       - http
-      - security
     imports:
-      mcp_auth: keeper.mcp.auth:auth
+      admin_http: keeper.mcp.auth:admin_http
       mcp_tokens: keeper.mcp.auth:tokens
     method: handler
     pool:
@@ -92,9 +90,8 @@ entries:
     modules:
       - http
       - json
-      - security
     imports:
-      mcp_auth: keeper.mcp.auth:auth
+      admin_http: keeper.mcp.auth:admin_http
       mcp_tokens: keeper.mcp.auth:tokens
     method: handler
     pool:

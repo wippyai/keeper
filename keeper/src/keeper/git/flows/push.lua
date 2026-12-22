@@ -7,14 +7,12 @@ local funcs = require("funcs")
 local logger = require("logger")
 local consts = require("git_consts")
 local push_policy = require("push_policy")
+local cs_consts = require("cs_consts")
+local cs_repo = require("cs_repo")
 
 local log = logger:named("keeper.git.flows.push")
 
 local M = {}
-
-local function branch_for(changeset_id)
-    return "ws/" .. changeset_id
-end
 
 local function cluster_stats(cluster)
     local stats = cluster.stats or {}
@@ -45,6 +43,11 @@ function M.plan_cluster(cluster, message)
 
     local blockers = M.push_blockers(cluster)
     local primary = cluster.primary_changeset_id
+    local changeset, cs_err
+    if primary then
+        changeset, cs_err = cs_repo.get_changeset(primary)
+        if not changeset then table.insert(blockers, "changeset " .. primary .. ": " .. cs_err) end
+    end
     local approved = cluster.decision == consts.DECISIONS.APPROVED
     local decision_blockers = {}
     if not approved then
@@ -61,7 +64,7 @@ function M.plan_cluster(cluster, message)
         source               = cluster.source,
         changeset_ids        = cluster.changeset_ids or {},
         primary_changeset_id = primary,
-        branch               = primary and branch_for(primary) or nil,
+        branch               = changeset and changeset.state_branch or nil,
         message              = message,
         stats                = cluster_stats(cluster),
         pushable             = #blockers == 0,
@@ -70,7 +73,16 @@ function M.plan_cluster(cluster, message)
     }
 end
 
+-- True when the push changed neither the registry nor the filesystem.
+local function published_nothing(result)
+    local fs = result.fs or {}
+    return (result.added or 0) + (result.modified or 0) + (result.deleted or 0)
+        + (fs.written or 0) + (fs.deleted or 0) == 0
+end
+
 -- Push a single cluster. Returns (push_result, nil) on success or (nil, err).
+-- A push without changes succeeds when the changeset is merged: its changes,
+-- if it has any, are live.
 function M.push_cluster(cluster, message)
     if not cluster then return nil, "cluster missing" end
     if cluster.decision ~= consts.DECISIONS.APPROVED then
@@ -82,15 +94,26 @@ function M.push_cluster(cluster, message)
         return nil, table.concat(blockers, "; ")
     end
 
-    local primary = cluster.primary_changeset_id
+    local changeset, cs_err = cs_repo.get_changeset(cluster.primary_changeset_id)
+    if not changeset then return nil, cs_err end
+
     local f = funcs.new()
     local result, err = f:call("keeper.state.tools:push", {
-        branch  = branch_for(primary),
+        branch  = changeset.state_branch,
         message = message,
     })
     if err then return nil, err end
     if type(result) == "table" and result.success == false then
         return nil, result.error or "push failed"
+    end
+
+    if published_nothing(result) then
+        local after, after_err = cs_repo.get_changeset(changeset.changeset_id)
+        if not after then return nil, after_err end
+        if after.state ~= cs_consts.STATES.MERGED then
+            return nil, "the push found no changes on branch '" .. changeset.state_branch ..
+                "' and the changeset is " .. after.state
+        end
     end
     return result, nil
 end
@@ -106,22 +129,21 @@ function M.push_many(clusters_by_id, cluster_ids, message, mark_pushed_fn, opts)
             failed = failed + 1
             table.insert(results, { cluster_id = cid, branch = nil, ok = false, error = "unknown cluster_id" })
         else
-            local branch = cluster.primary_changeset_id and branch_for(cluster.primary_changeset_id) or nil
+            local plan = M.plan_cluster(cluster, message)
             if opts.dry_run then
-                local plan = M.plan_cluster(cluster, message)
                 if not plan.ok then failed = failed + 1 end
                 table.insert(results, plan)
             else
                 local res, err = M.push_cluster(cluster, message)
                 if err then
                     failed = failed + 1
-                    table.insert(results, { cluster_id = cid, branch = branch, ok = false, error = err })
+                    table.insert(results, { cluster_id = cid, branch = plan.branch, ok = false, error = err })
                     log:warn("cluster push failed", { cluster_id = cid, error = err })
                 else
                     pushed = pushed + 1
                     table.insert(results, {
                         cluster_id = cid,
-                        branch = branch,
+                        branch = plan.branch,
                         ok = true,
                         version  = res and res.version,
                         added    = res and res.added,

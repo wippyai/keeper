@@ -15,6 +15,8 @@ entries:
       - http
       - registry
       - time
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
     pool:
       size: 2
@@ -45,6 +47,8 @@ entries:
       - funcs
       - time
       - registry
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
     
   # keeper.tests.api:run.endpoint

@@ -14,8 +14,9 @@ entries:
     modules:
       - http
       - registry
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
+      classes: keeper.agents:classes
       start_tokens: wippy.session:start_tokens
     method: handler
     pool:

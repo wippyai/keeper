@@ -14,7 +14,8 @@ entries:
     modules:
       - http
       - system
-      - security
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
     pool:
       size: 2
@@ -41,7 +42,8 @@ entries:
     modules:
       - http
       - system
-      - security
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
     pool:
       size: 2
@@ -67,7 +69,8 @@ entries:
     modules:
       - http
       - process
-      - security
+    imports:
+      admin_http: keeper.mcp.auth:admin_http
     method: handler
     pool:
       size: 2

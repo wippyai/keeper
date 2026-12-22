@@ -614,7 +614,7 @@ onMounted(load)
               <span class="mono-hint">{{ selectedComponent.readme_path }}</span>
             </div>
             <div v-if="selectedReadmeContent" class="md-wrap">
-              <MarkdownContent :content="selectedReadmeContent" />
+              <MarkdownContent kind="document" :content="selectedReadmeContent" />
             </div>
             <div v-else class="empty-line">
               <Icon icon="tabler:loader-2" class="w-3 h-3 animate-spin" />

@@ -1,6 +1,6 @@
 local http = require("http")
-local security = require("security")
 local git_client = require("git_client")
+local admin_http = require("admin_http")
 
 local function write_error(res, status, message)
     res:set_status(status)
@@ -13,10 +13,7 @@ local function handler()
     local req = http.request()
     if not res or not req then return nil, "Failed to get HTTP context" end
 
-    local actor = security.actor()
-    if not actor then
-        return write_error(res, http.STATUS.UNAUTHORIZED, "Authentication required")
-    end
+    if not admin_http.require_admin(res) then return end
 
     local body = req:body_json() or {}
     local result, err = git_client.pull_request(body)

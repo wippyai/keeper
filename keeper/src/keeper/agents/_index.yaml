@@ -2,6 +2,28 @@ version: "1.0"
 namespace: keeper.agents
 
 entries:
+  # keeper.agents:classes
+  - name: classes
+    kind: library.lua
+    meta:
+      comment: Classes that a registry entry declares, as one word or a list of words
+    source: file://classes.lua
+
+  # keeper.agents:classes_test
+  - name: classes_test
+    kind: function.lua
+    meta:
+      type: test
+      comment: Every accepted and faulty form of a class declaration
+      suite: agents.classes
+    source: file://classes_test.lua
+    imports:
+      classes: keeper.agents:classes
+      test: wippy.test:test
+    method: define_tests
+    pool:
+      size: 1
+
   # keeper.agents:coder
   - name: coder
     kind: registry.entry

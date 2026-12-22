@@ -6,6 +6,43 @@ The usage reports read through `wippy/usage`, so the report over time works on
 PostgreSQL as well as on SQLite. The models of the usage page show their title
 and provider when the application has a model catalogue.
 
+## keeper/keeper 0.5.141
+
+The endpoint test tool takes a path that starts with one slash, such as
+/api/state/entries, and names the expected form when it gets another one.
+
+A push publishes the changes of a branch that has a name of its own.
+
+## keeper/keeper 0.5.140
+
+Cloning an agent stages the whole agent on your branch, and a refused clone
+says why.
+
+A change to a plugin's frontend starts its build, and a failed integration step
+records the text of its error.
+
+The Changes page lists the changes of a branch that has a name of its own.
+
+## keeper/keeper 0.5.139
+
+Keeper's pages and API use one administrator check: an active account in the
+group named by `keeper:admin_scope`. If your application uses another
+administrator group, set `keeper:admin_scope` to it before you update. Other
+users keep the pages of their own sessions and workflow runs.
+
+An application without the `app_users` tables of the user module cannot open
+Keeper's administrator pages.
+
+The Agents page opens again when an agent declares its class as one word.
+
+A Keeper MCP token works only while its owner is an administrator.
+
+The Changes page now loads plugin panels, and says so if they cannot be loaded.
+
+## keeper/keeper 0.5.138
+
+Module readmes and chat text render as standard Markdown, and every install and uninstall takes the same install lock.
+
 ## keeper/keeper 0.5.137
 
 The terminal stays readable after a start. The steps in which Keeper copies the

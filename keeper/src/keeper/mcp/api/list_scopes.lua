@@ -1,18 +1,13 @@
 local http = require("http")
-local security = require("security")
 
 local auth = require("mcp_auth")
 local policy = require("mcp_policy")
+local admin_http = require("admin_http")
 
 local function handler()
     local res = http.response()
 
-    local actor = security.actor()
-    if not actor then
-        res:set_status(http.STATUS.UNAUTHORIZED)
-        res:write_json({ success = false, error = "Authentication required" })
-        return
-    end
+    if not admin_http.require_admin(res) then return end
 
     local presets, presets_err = policy.list_presets()
     if presets_err then

@@ -4,11 +4,15 @@ local uuid = require("uuid")
 local registry = require("registry")
 local analyze = require("analyze_tool")
 local drop = require("drop")
+local gov_consts = require("gov_consts")
+local materialize = require("materialize")
 local open = require("open")
 local search = require("search_tool")
 local state_reader = require("state_reader")
 
 local MANAGER_ID = "keeper.agents.manager:manager"
+-- Its prompt shows the patch text form, closing tags included.
+local DEVELOPER_ID = "keeper.agents:developer"
 
 local function has_class(entry, name)
     local class = entry and entry.meta and entry.meta.class
@@ -35,6 +39,16 @@ local function call_clone_on_branch(branch, changeset_id, args)
         changeset_id = changeset_id,
     })
     return executor:call("keeper.agents.manager:clone", args)
+end
+
+local function with_managed_namespaces(namespaces, run)
+    local before = gov_consts.get_managed_namespaces()
+    local _, set_err = gov_consts.set_managed_namespaces(namespaces)
+    test.is_nil(set_err)
+    local result, err = run()
+    local _, restore_err = gov_consts.set_managed_namespaces(before)
+    test.is_nil(restore_err)
+    return result, err
 end
 
 local function read_branch_entry(branch, id)
@@ -126,14 +140,16 @@ local function define_tests()
             test.is_nil(open_err)
             test.not_nil(ws)
 
-            local result, clone_err = call_clone_on_branch(branch, ws.changeset_id, {
-                source_agent_id = MANAGER_ID,
-                new_agent_id = new_id,
-                modifications = {
-                    title = "Agent Manager Clone Test",
-                    class = { "public" },
-                },
-            })
+            local result, clone_err = with_managed_namespaces({ "userspace" }, function()
+                return call_clone_on_branch(branch, ws.changeset_id, {
+                    source_agent_id = MANAGER_ID,
+                    new_agent_id = new_id,
+                    modifications = {
+                        title = "Agent Manager Clone Test",
+                        class = { "public" },
+                    },
+                })
+            end)
 
             test.is_nil(clone_err)
             test.is_true(result.success == true, tostring(result.error or clone_err))
@@ -144,6 +160,71 @@ local function define_tests()
             test.not_nil(staged, "clone must be visible in the overlay branch")
             test.eq(staged.id, new_id)
             test.eq(staged.kind, "registry.entry")
+
+            local _, drop_err = drop.run({ changeset_id = ws.changeset_id })
+            test.is_nil(drop_err)
+        end)
+
+        test.it("clone keeps every field of the source agent", function()
+            for _, source_id in ipairs({ MANAGER_ID, DEVELOPER_ID }) do
+                local suffix = uuid.v7():gsub("[^%w]", "_")
+                local branch = "agent-manager-test/" .. suffix
+                local new_id = "userspace.agent_tests:whole_" .. suffix
+                local ws, open_err = open.run({
+                    title = "Agent manager whole clone test",
+                    kind = "manual",
+                    actor_id = "test.agent.manager",
+                    state_branch = branch,
+                })
+                test.is_nil(open_err)
+
+                local result, clone_err = with_managed_namespaces({ "userspace" }, function()
+                    return call_clone_on_branch(branch, ws.changeset_id, {
+                        source_agent_id = source_id,
+                        new_agent_id = new_id,
+                    })
+                end)
+                test.is_nil(clone_err)
+                test.is_true(result.success, source_id .. ": " .. tostring(result.error))
+
+                local source = require_entry(source_id, "agent.gen1")
+                local cloned, cerr = materialize.state_entry_to_registry(read_branch_entry(branch, new_id))
+                test.is_nil(cerr)
+                test.eq(cloned.meta.title, source.meta.title)
+                for key, value in pairs(source.data) do
+                    if type(value) == "string" then
+                        test.eq((cloned.data[key]:gsub("%s+$", "")), (value:gsub("%s+$", "")), source_id .. " " .. key)
+                    elseif type(value) == "table" then
+                        test.eq(#cloned.data[key], #value, source_id .. " " .. key)
+                    else
+                        test.eq(cloned.data[key], value, source_id .. " " .. key)
+                    end
+                end
+
+                local _, drop_err = drop.run({ changeset_id = ws.changeset_id })
+                test.is_nil(drop_err)
+            end
+        end)
+
+        test.it("clone into a namespace Keeper does not manage names the reason", function()
+            local branch = "agent-manager-test/" .. uuid.v7():gsub("[^%w]", "_")
+            local ws, open_err = open.run({
+                title = "Agent manager refusal test",
+                kind = "manual",
+                actor_id = "test.agent.manager",
+                state_branch = branch,
+            })
+            test.is_nil(open_err)
+
+            local result, clone_err = with_managed_namespaces({ "app" }, function()
+                return call_clone_on_branch(branch, ws.changeset_id, {
+                    source_agent_id = MANAGER_ID,
+                    new_agent_id = "userspace.agent_tests:refused",
+                })
+            end)
+            test.is_nil(clone_err)
+            test.is_false(result.success)
+            test.not_nil(result.error:find("unmanaged namespace 'userspace.agent_tests'", 1, true), result.error)
 
             local _, drop_err = drop.run({ changeset_id = ws.changeset_id })
             test.is_nil(drop_err)
@@ -171,4 +252,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

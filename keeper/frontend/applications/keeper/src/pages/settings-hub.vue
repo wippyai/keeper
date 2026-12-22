@@ -13,6 +13,8 @@ import {
   type HubMigration, type HubModule, type HubVersion,
   type DependencyRoot, type ModuleInventoryEntry, type HubApplyWarning,
 } from '../api/hub'
+import { openExternal } from '../markdown/links'
+import MarkdownContent from '../components/shared/MarkdownContent.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import HubInstallDialog from '../components/hub/HubInstallDialog.vue'
 import HubInstallWarnings from '../components/hub/HubInstallWarnings.vue'
@@ -215,58 +217,6 @@ function toggleVersion(id: string) {
   expandedVersion.value = expandedVersion.value === id ? null : id
 }
 
-// Permissive markdown renderer for trusted hub READMEs.
-// Allows raw HTML (hub.wippy.ai content is curated; we strip script/style/iframe
-// + on* attributes), and applies common markdown features.
-function renderHubMarkdown(src: string): string {
-  if (!src) return ''
-  let html = src
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
-    .replace(/javascript:/gi, '')
-  const fences: string[] = []
-  html = html.replace(/```([a-z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
-    const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    fences.push(`<pre class="rm-pre"><code>${escaped}</code></pre>`)
-    return ` FENCE${fences.length - 1} `
-  })
-  html = html.replace(/`([^`\n]+)`/g, (_, code) => {
-    const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    return `<code class="rm-code">${escaped}</code>`
-  })
-  html = html.replace(/^######\s+(.+)$/gm, '<h6 class="rm-h">$1</h6>')
-  html = html.replace(/^#####\s+(.+)$/gm, '<h5 class="rm-h">$1</h5>')
-  html = html.replace(/^####\s+(.+)$/gm, '<h4 class="rm-h">$1</h4>')
-  html = html.replace(/^###\s+(.+)$/gm, '<h3 class="rm-h">$1</h3>')
-  html = html.replace(/^##\s+(.+)$/gm, '<h2 class="rm-h">$1</h2>')
-  html = html.replace(/^#\s+(.+)$/gm, '<h1 class="rm-h">$1</h1>')
-  html = html.replace(/^-{3,}$/gm, '<hr class="rm-hr" />')
-  html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  html = html.replace(/(^|\W)\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<img class="rm-img" src="$2" alt="$1" loading="lazy" />')
-  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<a class="rm-link" href="$2" target="_blank" rel="noopener">$1</a>')
-  html = html.replace(/^(\s*)[-*]\s+(.+)$/gm, '$1<li class="rm-uli">$2</li>')
-  html = html.replace(/^(\s*)\d+\.\s+(.+)$/gm, '$1<li class="rm-oli">$2</li>')
-  html = html.replace(/((?:<li class="rm-uli">.*<\/li>\n?)+)/g, '<ul class="rm-ul">$1</ul>')
-  html = html.replace(/((?:<li class="rm-oli">.*<\/li>\n?)+)/g, '<ol class="rm-ol">$1</ol>')
-  html = html.replace(/ FENCE(\d+) /g, (_, i) => fences[Number(i)])
-  const BLOCK_RE = /^\s*<\/?(?:[a-z][a-z0-9]*)\b/i
-  const paras = html.split(/\n{2,}/)
-  html = paras.map(p => {
-    p = p.trim()
-    if (!p) return ''
-    if (BLOCK_RE.test(p)) return p
-    return '<p class="rm-p">' + p.replace(/\n/g, '<br />') + '</p>'
-  }).join('\n')
-  return html
-}
-
-const renderedReadme = computed(() => renderHubMarkdown(readmeText.value))
-
 // ---------- io ----------
 
 function flash(msg: string, ttl = 3000) {
@@ -387,11 +337,7 @@ async function applyAllPending() {
 }
 
 function openHub() {
-  openLink(hubUrl.value)
-}
-function openLink(url?: string) {
-  if (!url) return
-  try { window.parent.open(url, '_blank', 'noopener') } catch { window.open(url, '_blank', 'noopener') }
+  openExternal(hubUrl.value)
 }
 function toggleDep(id: string) { expandedDep.value = expandedDep.value === id ? null : id }
 
@@ -704,10 +650,10 @@ onMounted(() => {
               {{ isInstalled(detail) ? 'Reinstall / update' : 'Install' }}
               <span class="cta-version">{{ detail.latest_version || '' }}</span>
             </button>
-            <Button v-if="detail.repository" severity="secondary" class="!px-3 !py-1.5" @click="openLink(detail.repository)" title="Repository">
+            <Button v-if="detail.repository" severity="secondary" class="!px-3 !py-1.5" @click="openExternal(detail.repository)" title="Repository">
               <Icon icon="tabler:brand-github" class="w-3.5 h-3.5" /> repo
             </Button>
-            <Button v-if="detail.homepage" severity="secondary" class="!px-3 !py-1.5" @click="openLink(detail.homepage)" title="Homepage">
+            <Button v-if="detail.homepage" severity="secondary" class="!px-3 !py-1.5" @click="openExternal(detail.homepage)" title="Homepage">
               <Icon icon="tabler:home" class="w-3.5 h-3.5" /> homepage
             </Button>
           </div>
@@ -821,7 +767,9 @@ onMounted(() => {
                   <Icon icon="tabler:tag" class="w-3 h-3" />
                   Showing readme for version <span class="font-mono ml-1">{{ latestVersion?.version }}</span>
                 </div>
-                <div class="readme-body" v-html="renderedReadme"></div>
+                <article class="readme">
+                  <MarkdownContent kind="document" :content="readmeText" />
+                </article>
               </div>
             </template>
 
@@ -1555,82 +1503,6 @@ onMounted(() => {
   font-size: 10px;
   color: var(--p-text-muted-color);
 }
-.readme-body {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--p-text-color);
-  word-break: break-word;
-}
-.readme-body :deep(.rm-h),
-.readme-body :deep(h1),
-.readme-body :deep(h2),
-.readme-body :deep(h3),
-.readme-body :deep(h4),
-.readme-body :deep(h5),
-.readme-body :deep(h6) {
-  font-weight: 700;
-  color: var(--p-text-color);
-  line-height: 1.3;
-  margin: 16px 0 8px;
-}
-.readme-body :deep(h1) { font-size: 18px; border-bottom: 1px solid var(--p-content-border-color); padding-bottom: 6px; }
-.readme-body :deep(h2) { font-size: 15px; border-bottom: 1px solid var(--p-content-border-color); padding-bottom: 4px; }
-.readme-body :deep(h3) { font-size: 13px; }
-.readme-body :deep(h4) { font-size: 12px; color: var(--p-text-muted-color); }
-.readme-body :deep(.rm-p),
-.readme-body :deep(p) { margin: 0 0 10px; }
-.readme-body :deep(.rm-link),
-.readme-body :deep(a) { color: var(--p-info-500); text-decoration: none; }
-.readme-body :deep(.rm-link:hover),
-.readme-body :deep(a:hover) { text-decoration: underline; }
-.readme-body :deep(.rm-img),
-.readme-body :deep(img) { max-width: 100%; height: auto; border-radius: 4px; margin: 6px 0; }
-.readme-body :deep(.rm-pre),
-.readme-body :deep(pre) {
-  background: var(--p-surface-100);
-  border: 1px solid var(--p-content-border-color);
-  border-radius: 6px;
-  padding: 10px 14px;
-  overflow-x: auto;
-  margin: 8px 0;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  line-height: 1.55;
-}
-.readme-body :deep(.rm-code),
-.readme-body :deep(code) {
-  background: var(--p-surface-100);
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-}
-.readme-body :deep(.rm-pre code),
-.readme-body :deep(pre code) { background: none; padding: 0; }
-.readme-body :deep(.rm-ul),
-.readme-body :deep(.rm-ol),
-.readme-body :deep(ul),
-.readme-body :deep(ol) { margin: 6px 0 10px; padding-left: 22px; }
-.readme-body :deep(li) { margin: 3px 0; }
-.readme-body :deep(li.rm-uli) { list-style: disc; }
-.readme-body :deep(li.rm-oli) { list-style: decimal; }
-.readme-body :deep(.rm-hr),
-.readme-body :deep(hr) { border: 0; border-top: 1px solid var(--p-content-border-color); margin: 16px 0; }
-.readme-body :deep(blockquote) {
-  border-left: 3px solid var(--p-info-500);
-  padding: 4px 12px;
-  margin: 8px 0;
-  background: color-mix(in srgb, var(--p-info-500) 6%, transparent);
-  color: var(--p-text-muted-color);
-}
-.readme-body :deep(table) { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 11px; }
-.readme-body :deep(th), .readme-body :deep(td) {
-  text-align: left; padding: 6px 10px; border: 1px solid var(--p-content-border-color);
-}
-.readme-body :deep(th) { background: var(--p-surface-100); font-weight: 600; }
-.readme-body :deep(picture),
-.readme-body :deep(picture img) { display: inline-block; max-width: 100%; }
-
 .drawer-tab:disabled { opacity: 0.4; cursor: not-allowed; }
 /* ---------- Dialogs ---------- */
 .overlay {

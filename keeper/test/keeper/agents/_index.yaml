@@ -1,0 +1,32 @@
+version: "1.0"
+namespace: app.agent_classes
+
+entries:
+  - name: one_word
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      title: One word
+      class: one_word_class
+    prompt: Answer briefly.
+
+  - name: faulty
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      title: Faulty
+      class: 7
+    prompt: Answer briefly.
+
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: app.agent_classes
+      comment: Agents with one class word and with a faulty class stay in Keeper's lists
+    source: file://test.lua
+    imports:
+      manager_tool: keeper.agents.tools:manager
+      search_tool: keeper.agents.manager:search
+      test: wippy.test:test
+    method: define_tests

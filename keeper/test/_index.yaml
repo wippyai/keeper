@@ -35,6 +35,9 @@ entries:
       comment: Test authenticated API router
       server: gateway
     prefix: /api
+    middleware: [token_auth]
+    options:
+      token_store: app:hub_scan_tokens
 
   - name: hub_scan_api
     kind: http.router

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MPL-2.0
+version: "1.0"
+namespace: app.keeper_push
+
+entries:
+  - name: allow
+    kind: security.policy
+    policy: {resources: '*', actions: '*', effect: allow}
+
+  - name: run
+    kind: function.lua
+    meta: {comment: Pushes the changesets of the suite as a signed-in person}
+    source: file://run.lua
+    method: run
+    imports:
+      cs_client: keeper.changeset:client
+      changeset_scan: keeper.git.flows:changeset_scan
+      git_client: keeper.git:client
+      governance: keeper.state.publish:governance
+      push_flow: keeper.git.flows:push
+    modules: [funcs]
+    pool: {size: 1}
+
+  - name: test
+    kind: function.lua
+    meta:
+      type: test
+      suite: keeper_push
+      comment: A push publishes the changes of its changeset
+    source: file://test.lua
+    method: define_tests
+    modules: [funcs, registry, security, uuid]
+    imports:
+      cs_repo: keeper.changeset.persist:repo
+      gov_consts: keeper.gov:consts
+      test: wippy.test:test
+    pool: {size: 1}

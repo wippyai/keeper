@@ -1,4 +1,5 @@
 local http = require("http")
+local admin_http = require("admin_http")
 local sql  = require("sql")
 local consts  = require("task_consts")
 
@@ -22,6 +23,7 @@ end
 function M.handler()
     local res = http.response()
     if not res then return nil, "Failed to get HTTP context" end
+    if not admin_http.require_admin(res) then return end
 
     local db, derr = sql.get(consts.DATABASE.RESOURCE_ID)
     if derr or not db then

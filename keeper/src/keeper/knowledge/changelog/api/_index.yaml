@@ -11,8 +11,8 @@ entries:
     source: file://list.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       changelog_repo: keeper.knowledge.changelog:changelog
     method: handler
     pool:
@@ -58,8 +58,8 @@ entries:
     source: file://versions.lua
     modules:
       - http
-      - security
     imports:
+      admin_http: keeper.mcp.auth:admin_http
       changelog_repo: keeper.knowledge.changelog:changelog
     method: handler
     pool:

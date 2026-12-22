@@ -10,6 +10,7 @@ local http_client = require("http_client")
 local funcs = require("funcs")
 local sql = require("sql")
 local security = require("security")
+local process = require("process")
 
 local PARENT = "keeper/contract-parent"
 local CHILD = "keeper/contract-child"
@@ -280,6 +281,20 @@ local function define_tests()
                 assert_equal(replay.install_payload, plan.install_payload, "MCP and HTTP return the same reviewed payload")
             end)
         end
+
+        it("refuses the HTTP uninstall while another change holds the install lock", function()
+            local token = authenticate()
+            ok(process.registry.register("keeper.hub.install"))
+            local res, err = http_client.post(api_test.endpoint("/hub-contract/uninstall"), {
+                headers = {["Content-Type"] = "application/json", Authorization = "Bearer " .. token},
+                body = json.encode({id = ROOT .. "not_installed"}),
+                timeout = "10s",
+            })
+            process.registry.unregister("keeper.hub.install")
+            test.is_nil(err)
+            test.eq(res.status_code, 409, res.body)
+            test.eq(json.decode(res.body).error, "another Hub install is still running")
+        end)
     end)
 end
 

@@ -13,21 +13,21 @@ local function define_tests()
             local out, err = call_fn({ prompt = "anything" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("agent_id required") ~= nil)
+            test.is_true(tostring(err):find("agent_id required") ~= nil)
         end)
 
         test.it("errors when agent_id is empty string", function()
             local out, err = call_fn({ agent_id = "", prompt = "anything" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("agent_id required") ~= nil)
+            test.is_true(tostring(err):find("agent_id required") ~= nil)
         end)
 
         test.it("errors when prompt is missing", function()
             local out, err = call_fn({ agent_id = "keeper.develop.context:test_target" })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("prompt required") ~= nil)
+            test.is_true(tostring(err):find("prompt required") ~= nil)
         end)
 
         test.it("errors when prompt is empty string", function()
@@ -37,7 +37,7 @@ local function define_tests()
             })
             test.is_nil(out)
             test.not_nil(err)
-            test.is_true(err:find("prompt required") ~= nil)
+            test.is_true(tostring(err):find("prompt required") ~= nil)
         end)
 
         test.it("errors with clear message when agent_id does not resolve", function()
@@ -48,8 +48,8 @@ local function define_tests()
             test.is_nil(out)
             test.not_nil(err)
             test.is_true(
-                err:find("Agent not found") ~= nil
-                    or err:find("Failed to load agent") ~= nil,
+                tostring(err):find("Agent not found") ~= nil
+                    or tostring(err):find("Failed to load agent") ~= nil,
                 "error should say agent not found / failed to load"
             )
         end)
@@ -66,4 +66,4 @@ local function define_tests()
     end)
 end
 
-return { define_tests = define_tests }
+return { define_tests = test.run_cases(define_tests) }

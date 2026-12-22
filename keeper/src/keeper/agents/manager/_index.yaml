@@ -27,6 +27,8 @@ entries:
     source: file://analyze.lua
     modules:
       - registry
+    imports:
+      classes: keeper.agents:classes
     method: handler
     pool:
       size: 1
@@ -480,6 +482,8 @@ entries:
     source: file://search.lua
     modules:
       - registry
+    imports:
+      classes: keeper.agents:classes
     method: handler
     pool:
       size: 1
@@ -499,6 +503,8 @@ entries:
     imports:
       analyze_tool: keeper.agents.manager:analyze
       drop: keeper.changeset.service:drop
+      gov_consts: keeper.gov:consts
+      materialize: keeper.state.persist:materialize
       open: keeper.changeset.service:open
       search_tool: keeper.agents.manager:search
       state_reader: keeper.state.persist:reader

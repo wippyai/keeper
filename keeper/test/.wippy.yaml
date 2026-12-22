@@ -4,6 +4,7 @@ override:
   "keeper.hub.api:scan.endpoint:meta.router": app:hub_scan_api
   "keeper.hub.api:scan.endpoint:path": /scan
   "keeper.config:hub_security_scan_model:default": class:hub-scan-fixture
+  "keeper.config:auth_token_store:default": app:hub_scan_tokens
 workspace:
   replacements:
     keeper/keeper: ..
@@ -13,3 +14,21 @@ workspace:
     keeper/contract-parent: ../../test/fixtures/contract-parent
     keeper/contract-child: ../../test/fixtures/contract-child
     keeper/contract-profile: ../../test/fixtures/contract-profile
+vars:
+  pg_host: 127.0.0.1
+  pg_port: 5432
+  pg_database: keeper_test
+  pg_username: keeper
+  pg_password: keeper
+profiles:
+  postgres:
+    override:
+      "app:db:kind": db.sql.postgres
+      "app:db:host": "${pg_host}"
+      "app:db:port": "${pg_port}"
+      "app:db:database": "${pg_database}"
+      "app:db:username": "${pg_username}"
+      "app:db:password": "${pg_password}"
+      "app:db:pool.max_open": 32
+      "app:db:pool.max_idle": 8
+      "app:db:options.sslmode": disable

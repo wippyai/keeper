@@ -13,6 +13,7 @@
 #
 # Usage: ./test.sh [suite_filter ...]
 # Without arguments, runs every discovered test entry in one pass.
+# A test entry that executes no case fails the run.
 set -euo pipefail
 
 WIPPY="${WIPPY:-wippy}"
@@ -44,26 +45,19 @@ trap restore_yaml EXIT
 
 # Strip the `exclude_meta:\n  type:\n    - test` block so test entries load.
 # The block must match byte-for-byte, appear exactly once, and carry nothing
-# else under exclude_meta; otherwise abort without touching the file.
-python3 - "$WIPPY_YAML" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-block = "exclude_meta:\n  type:\n    - test\n"
-if s.count("exclude_meta:") != 1:
-    sys.exit("test.sh: expected exactly one exclude_meta key in %s" % p)
-if s.count(block) != 1:
-    sys.exit("test.sh: exclude_meta block in %s does not match the expected exact form" % p)
-idx = s.index(block)
-rest = s[idx + len(block):]
-for line in rest.split("\n"):
-    if line == "" or line.lstrip().startswith("#"):
-        continue
-    if line[:1] in (" ", "\t", "-"):
-        sys.exit("test.sh: exclude_meta in %s carries entries beyond the expected block" % p)
-    break
-open(p, "w").write(s[:idx] + rest)
-PY
+# else under exclude_meta; otherwise abort, and the trap restores the file.
+if ! awk '
+    /exclude_meta:/ { keys++ }
+    NR == start + 1 && start && $0 != "  type:" { bad = 1 }
+    NR == start + 2 && start && $0 != "    - test" { bad = 1 }
+    $0 == "exclude_meta:" && !start { start = NR }
+    start && NR > start + 2 && !after && $0 !~ /^[ \t]*(#.*)?$/ { after = 1; if ($0 ~ /^[ \t-]/) bad = 1 }
+    !start || NR > start + 2 { print }
+    END { exit (keys != 1 || !start || NR < start + 2 || bad) }
+' "$YAML_ORIG" > "$WIPPY_YAML"; then
+    echo "test.sh: exclude_meta in $WIPPY_YAML does not match the expected exact form" >&2
+    exit 1
+fi
 
 cp "$REPO_ROOT/keeper/src/keeper/develop/integrate/handlers/migration_handler.lua" "$TEST_DIR/migration_handler_subject.lua"
 
@@ -83,7 +77,7 @@ run_one() {
     echo "  $label"
     echo "=================================================================="
     local out
-    out="$(cd "$TEST_DIR" && "$WIPPY" test ${WIPPY_TEST_ARGS:-} "$@" 2>&1 | strip_ansi)" || true
+    out="$(cd "$TEST_DIR" && WIPPY_TEST_REQUIRE_CASES=1 "$WIPPY" test ${WIPPY_TEST_ARGS:-} "$@" 2>&1 | strip_ansi)" || true
     echo "$out"
 
     local fail=0

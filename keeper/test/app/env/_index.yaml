@@ -7,6 +7,7 @@ entries:
     meta:
       comment: Deterministic bootstrap values for Keeper module tests
     values:
+      PUBLIC_API_URL: http://localhost:19097
       USERSPACE_USER_ADMIN_GROUP_ID: app.security:admin
       USERSPACE_USER_DEFAULT_GROUP_ID: app.security:user
       USERSPACE_USER_DEFAULT_ADMIN_EMAIL: admin@wippy.local
