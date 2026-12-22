@@ -1,4 +1,3 @@
-local text = require("text")
 local yaml = require("yaml")
 local cs_client = require("cs_client")
 local cs_consts = require("cs_consts")
@@ -95,34 +94,16 @@ local function fs_delete_op(changeset_id, rel_path)
 end
 
 local function perform_text_replacement(content: string, old_str: string, new_str: string)
-    local differ, derr = text.diff.new({
-        diff_timeout = 5.0,
-        match_threshold = 0.3,
-        match_distance = 1000,
-        patch_margin = 4
-    })
-    if derr then
-        return nil, "Failed to create text differ: " .. derr
+    if old_str == "" then
+        return nil, "Error: Replacement search text cannot be empty."
     end
 
     local exact_start, exact_end = content:find(old_str, 1, true)
-    if exact_start then
-        local second_exact = content:find(old_str, (exact_end or 0) + 1, true)
-        if second_exact then
-            local _, count = content:gsub(old_str:gsub("[%-%^%$%(%)%%%.%[%]%*%+%?]", "%%%1"), old_str)
-            return nil, string.format(
-                "Error: Found %d matches for replacement text. Please provide more context to make a unique match.\n\nSearched for:\n%s",
-                count, old_str:sub(1, 200))
-        end
-        return content:sub(1, (exact_start or 0) - 1) .. new_str .. content:sub((exact_end or 0) + 1), nil
-    end
-
-    local target_content = content:gsub(old_str:gsub("[%-%^%$%(%)%%%.%[%]%*%+%?]", "%%%1"), new_str, 1)
-    if target_content == content then
+    if not exact_start then
         local search_preview = old_str:sub(1, 200)
         local content_preview = content:sub(1, 300)
         local old_first_line = old_str:match("([^\n]+)") or ""
-        local similar_pos = content:find(old_first_line, 1, true)
+        local similar_pos = old_first_line ~= "" and content:find(old_first_line, 1, true) or nil
         local similarity_hint = ""
         if similar_pos then
             local pos = tonumber(similar_pos) or 0
@@ -136,21 +117,20 @@ local function perform_text_replacement(content: string, old_str: string, new_st
             search_preview, #old_str > 200 and "..." or "", content_preview, similarity_hint)
     end
 
-    local patches, perr = differ:patch_make(tostring(content), tostring(target_content))
-    if perr then
-        return nil, "Failed to create patches: " .. perr
+    local second_exact = content:find(old_str, (exact_end or exact_start) + 1, true)
+    if second_exact then
+        local count = 1
+        local pos: integer? = second_exact
+        while pos do
+            count = count + 1
+            pos = content:find(old_str, pos + #old_str, true)
+        end
+        return nil, string.format(
+            "Error: Found %d matches for replacement text. Please provide more context to make a unique match.\n\nSearched for:\n%s",
+            count, old_str:sub(1, 200))
     end
-    if not patches or #patches == 0 then
-        return nil, "No changes detected"
-    end
-    local result, ok = differ:patch_apply(patches, tostring(content))
-    if not ok then
-        return nil, "Fuzzy patch application failed"
-    end
-    if result == content then
-        return nil, "No actual changes made"
-    end
-    return result, nil
+
+    return content:sub(1, exact_start - 1) .. new_str .. content:sub(exact_start + #old_str), nil
 end
 
 -- A closing tag at the start of a line ends the block; an indented one is text of a YAML value.
@@ -227,13 +207,13 @@ local function format_lines(formatted, view_range, raw_mode)
     return table.concat(lines, "\n")
 end
 
-local function view_entry(patch)
+local function view_entry(patch, branch)
     local namespace, name = validate_entry_id(patch.id)
     if not namespace then
         return nil, err(ERR.INVALID_TARGET, name)
     end
 
-    local branches = get_active_branch_chain()
+    local branches = get_active_branch_chain(branch)
     local reader, rerr = state_reader.for_branch(unpack(branches))
     if rerr then
         return nil, err(ERR.READ_FAILED, rerr)
@@ -262,7 +242,7 @@ local function str_replace_entry(patch, branch, changeset_id)
         return nil, err(ERR.INVALID_TARGET, name)
     end
 
-    local branches = get_active_branch_chain()
+    local branches = get_active_branch_chain(branch)
     local reader, rerr = state_reader.for_branch(unpack(branches))
     if rerr then
         return nil, err(ERR.READ_FAILED, rerr)
@@ -638,7 +618,7 @@ local function set_entry(patch, branch, changeset_id)
 end
 
 local ENTRY_DISPATCH = {
-    [OPS.VIEW]        = function(p, _b, _c) return view_entry(p) end,
+    [OPS.VIEW]        = function(p, b, _c) return view_entry(p, b) end,
     [OPS.CREATE]      = create_entry,
     [OPS.STR_REPLACE] = str_replace_entry,
     [OPS.DELETE]      = delete_entry,
