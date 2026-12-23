@@ -18,7 +18,6 @@ entries:
       comment: Single source of truth for entry+fs patch dispatch over an active changeset
     source: file://engine.lua
     modules:
-      - text
       - yaml
       - fs
     imports:
@@ -45,8 +44,12 @@ entries:
     modules:
       - uuid
     imports:
+      cs_client: keeper.changeset:client
+      cs_consts: keeper.changeset:consts
       engine: keeper.state.patch:engine
+      fs_view: keeper.changeset:fs_view
       patch_consts: keeper.state.patch:consts
+      state_reader: keeper.state.persist:reader
       test: wippy.test:test
     method: define_tests
     pool:
