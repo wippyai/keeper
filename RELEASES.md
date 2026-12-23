@@ -1,5 +1,11 @@
 # Release Notes
 
+## keeper/keeper 0.5.143
+
+`str_replace` now matches and replaces text literally without Lua pattern or
+`%` replacement expansion, preventing crashes when source or replacement text
+contains `%` characters or pattern metacharacters.
+
 ## keeper/keeper 0.5.142
 
 After a module install or update finishes, Keeper checks that supervised
