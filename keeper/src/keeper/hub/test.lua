@@ -1749,6 +1749,177 @@ local function define_tests()
                 test.eq(out.modules[1].transitive, false)
             end)
 
+            it("includes the root application module when lock.root_module is empty and it owns root dependencies", function()
+                local entries = concat_entries(
+                    {{
+                        id = "app.deps:core",
+                        kind = "ns.dependency",
+                        meta = {},
+                        provenance = { module = "kickside/kickside", version = "0.2.113", root = true },
+                        data = { component = "kickside/core", version = ">=0.3.0" },
+                    }},
+                    installed_module("kickside/core", {}, "0.3.79")
+                )
+                local reg = fake_registry(entries, nil, {
+                    version = 1,
+                    modules = {
+                        { name = "kickside/kickside", version = "0.2.113", source = "hub" },
+                        { name = "kickside/core", version = "0.3.79", source = "hub" },
+                    },
+                    lock = { root_module = "" },
+                })
+                local svc = hub.new({ registry = reg, sql = fake_sql({}), planner = no_requirements_planner() }) :: any
+
+                local out, inventory_err = svc:list_dependencies({})
+
+                test.is_nil(inventory_err)
+                test.eq(out.count, 1)
+                test.eq(out.module_count, 2)
+                local by = {}
+                for _, m in ipairs(out.modules) do by[m.name] = m end
+                test.not_nil(by["kickside/kickside"])
+                test.eq(by["kickside/kickside"].version, "0.2.113")
+                test.eq(by["kickside/kickside"].is_root, true)
+                test.eq(by["kickside/kickside"].transitive, false)
+                test.eq(by["kickside/kickside"].source, "hub")
+                test.eq(by["kickside/kickside"].used_by_count, 0)
+                test.not_nil(by["kickside/core"])
+                test.eq(by["kickside/core"].version, "0.3.79")
+                test.eq(by["kickside/core"].is_root, true)
+                test.eq(by["kickside/core"].used_by_count, 0)
+            end)
+
+            it("includes a top-level resolved module when resolution.lock is absent", function()
+                local entries = installed_module("kickside/kickside", {}, "0.2.113")
+                local reg = fake_registry(entries, nil, {
+                    version = 1,
+                    modules = {{ name = "kickside/kickside", version = "0.2.113", source = "replacement-tree-v1" }},
+                })
+                local svc = hub.new({ registry = reg, planner = no_requirements_planner() }) :: any
+
+                local out, inventory_err = svc:list_dependencies({})
+
+                test.is_nil(inventory_err)
+                test.eq(out.count, 0)
+                test.eq(out.module_count, 1)
+                test.eq(out.modules[1].name, "kickside/kickside")
+                test.eq(out.modules[1].version, "0.2.113")
+                test.eq(out.modules[1].is_root, true)
+                test.eq(out.modules[1].transitive, false)
+                test.eq(out.modules[1].source, "replacement-tree-v1")
+            end)
+
+            it("keeps an unreached transitive module in resolution.modules marked transitive", function()
+                local entries = concat_entries(
+                    installed_module("acme/app", { "acme/lib" }, "1.0.0"),
+                    installed_module("acme/lib", {}, "1.2.0")
+                )
+                local reg = fake_registry(entries, nil, {
+                    version = 1,
+                    modules = {
+                        { name = "acme/app", version = "1.0.0", source = "hub" },
+                        { name = "acme/lib", version = "1.2.0", source = "hub" },
+                    },
+                })
+                local svc = hub.new({ registry = reg, planner = no_requirements_planner() }) :: any
+
+                local out, inventory_err = svc:list_dependencies({})
+
+                test.is_nil(inventory_err)
+                test.eq(out.module_count, 2)
+                local by = {}
+                for _, m in ipairs(out.modules) do by[m.name] = m end
+                test.eq(by["acme/app"].is_root, true)
+                test.eq(by["acme/app"].transitive, false)
+                test.eq(by["acme/lib"].is_root, false)
+                test.eq(by["acme/lib"].transitive, true)
+            end)
+
+            it("excludes meta.private entries from requirement auto-discovery while accepting explicit bindings", function()
+                local reg = fake_registry({
+                    { id = "app:processes", kind = "process.host", meta = {} },
+                    { id = "kickside.users:boot_checks", kind = "process.host", meta = { private = true } },
+                    { id = "kickside.users:instance_host", kind = "process.host", meta = { private = true } },
+                })
+                local p = planner.new({ registry = reg }) :: any
+                local graph = {{
+                    module = "acme/worker",
+                    version = "1.0.0",
+                    depth = 0,
+                    direct = true,
+                    installed = false,
+                    requirements = {
+                        {
+                            id = "acme.worker:host",
+                            name = "host",
+                            meta = { value_kind = "process.host" },
+                        },
+                        {
+                            id = "acme.worker:internal_host",
+                            name = "internal_host",
+                            default = "kickside.users:instance_host",
+                            meta = { value_kind = "process.host" },
+                        },
+                    },
+                }}
+
+                local plan, plan_err = p:plan_requirements(graph, {})
+                test.is_nil(plan_err)
+                test.eq(plan.applicable, true)
+                test.eq(#plan.missing, 0)
+
+                local by_name = {}
+                for _, req in ipairs(plan.requirements) do by_name[req.parameter_name] = req end
+                test.eq(by_name["acme.worker:host"].value, "app:processes")
+                test.eq(by_name["acme.worker:host"].value_source, "registry")
+                test.eq(#by_name["acme.worker:host"].suggestions, 1)
+                test.eq(by_name["acme.worker:host"].suggestions[1].value, "app:processes")
+
+                test.eq(by_name["acme.worker:internal_host"].value, "kickside.users:instance_host")
+                test.eq(by_name["acme.worker:internal_host"].value_source, "default")
+                test.eq(by_name["acme.worker:internal_host"].missing, false)
+            end)
+
+            it("drops a live candidate from auto-discovery when a planned package marks it meta.private", function()
+                local reg = fake_registry({
+                    { id = "app:processes", kind = "process.host", meta = {} },
+                    { id = "kickside.users:boot_checks", kind = "process.host", meta = {} },
+                })
+                local p = planner.new({ registry = reg }) :: any
+                local graph = {
+                    {
+                        module = "kickside/users",
+                        version = "0.2.57",
+                        depth = 0,
+                        direct = true,
+                        installed = true,
+                        requirements = {},
+                        resource_kinds = { ["kickside.users:boot_checks"] = "process.host" },
+                        resource_private = { ["kickside.users:boot_checks"] = true },
+                    },
+                    {
+                        module = "acme/worker",
+                        version = "1.0.0",
+                        depth = 0,
+                        direct = true,
+                        installed = false,
+                        requirements = {{
+                            id = "acme.worker:host",
+                            name = "host",
+                            meta = { value_kind = "process.host" },
+                        }},
+                    },
+                }
+
+                local plan, plan_err = p:plan_requirements(graph, {})
+                test.is_nil(plan_err)
+                test.eq(plan.applicable, true)
+                test.eq(plan.requirements[1].value, "app:processes")
+                test.eq(plan.requirements[1].value_source, "registry")
+                test.eq(#plan.requirements[1].suggestions, 1)
+                test.eq(plan.requirements[1].suggestions[1].value, "app:processes")
+            end)
+
             it("captures one atomic state per operation and refreshes for the next", function()
                 local entries = installed_module("wippy/first", {}, "1.0.0")
                 local reg = fake_registry(entries)

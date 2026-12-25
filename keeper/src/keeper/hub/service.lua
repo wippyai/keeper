@@ -552,7 +552,8 @@ function Service:installed_module_inventory(deps)
     local deployment = type(resolution) == "table" and resolution.lock or nil
     local component = type(deployment) == "table" and trim(deployment.root_module) or ""
     if component ~= "" then
-        local root = ensure(component)
+        local root, root_err = ensure(component)
+        if not root then return nil, nil, root_err end
         root.is_root = true
         root.transitive = false
     end
@@ -562,7 +563,21 @@ function Service:installed_module_inventory(deps)
         instance = self.planner.new({ registry = self.registry })
     end
 
+    local index = self:ownership_index()
     for _, dep in ipairs(deps or {}) do
+        -- When lock.root_module is unset (for example when workspace
+        -- replacements disable lock deployment tracking or the lock omits
+        -- root: true), the deployment root module still owns its root
+        -- ns.dependency entries in registry ownership.
+        local dep_owner, _, owner_err = index:owner_of(dep.id)
+        if owner_err then return nil, nil, err("INTERNAL", tostring(owner_err)) end
+        if dep_owner ~= "" then
+            local owner_root, owner_root_err = ensure(dep_owner)
+            if not owner_root then return nil, nil, owner_root_err end
+            owner_root.is_root = true
+            owner_root.transitive = false
+        end
+
         local comp = trim(dep.data and dep.data.component)
         if comp ~= "" then
             local root, root_err = ensure(comp)
@@ -583,6 +598,36 @@ function Service:installed_module_inventory(deps)
                         m.__seen[comp] = true
                         table.insert(m.used_by, comp)
                     end
+                end
+            end
+        end
+    end
+
+    -- Include any remaining modules present in the committed resolution that
+    -- were not already reached through lock.root_module or managed
+    -- ns.dependency roots (e.g., standalone deployment roots with no managed
+    -- ns.dependency entries when resolution.lock is absent or root_module is
+    -- empty). Modules not targeted by any installed ns.dependency are roots;
+    -- modules targeted by another installed module remain transitive.
+    if type(resolution) == "table" and type(resolution.modules) == "table" then
+        local referenced = nil
+        for _, resolved in ipairs(resolution.modules) do
+            local name = trim(resolved and resolved.name)
+            if name ~= "" and not by_name[name] then
+                if referenced == nil then
+                    referenced = {}
+                    for _, entry in ipairs(snapshot.entries or {}) do
+                        if entry.kind == "ns.dependency" then
+                            local target = trim(entry.data and entry.data.component)
+                            if target ~= "" then referenced[target] = true end
+                        end
+                    end
+                end
+                local m, mod_err = ensure(name)
+                if not m then return nil, nil, mod_err end
+                if not referenced[name] then
+                    m.is_root = true
+                    m.transitive = false
                 end
             end
         end
