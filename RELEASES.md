@@ -1,5 +1,13 @@
 # Release Notes
 
+## keeper/keeper 0.5.145
+
+Hub dependency inventory now includes the deployment root module when
+`resolution.lock` is absent or `root_module` is empty, deriving it from root
+dependency ownership and top-level resolved modules. Requirement auto-discovery
+also skips entries marked `meta.private: true` while still allowing explicit
+bindings and package defaults to reference them.
+
 ## keeper/keeper 0.5.144
 
 An install plan uses the values a package gives to the modules it depends on,
