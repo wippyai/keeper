@@ -1,5 +1,11 @@
 # Release Notes
 
+## keeper/keeper 0.5.144
+
+An install plan uses the values a package gives to the modules it depends on,
+also when the value names a policy group that the plan itself adds. A package
+whose dependency needs such a value installs with its defaults.
+
 ## keeper/keeper 0.5.143
 
 `str_replace` now matches and replaces text literally without Lua pattern or
