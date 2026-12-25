@@ -5020,6 +5020,9 @@ local function define_tests()
             end)
 
             it("includes security.policy groups from planned packages as security.scope candidates", function()
+                local provider_policy = {id = "acme.provider:policy", kind = "security.policy", data = {
+                    groups = {"acme.provider:operators"},
+                }}
                 local svc = planner.new({
                     catalog = fake_catalog({
                         ["acme/consumer"] = {{version = "1.0.0", entry_kinds = {"ns.requirement"},
@@ -5031,13 +5034,28 @@ local function define_tests()
                             }}}},
                         }},
                         ["acme/provider"] = {{version = "1.0.0", entry_kinds = {"security.policy"},
-                            open = {entries = {{id = "acme.provider:policy", kind = "security.policy", data = {
-                                groups = {"acme.provider:operators"},
-                            }}}},
+                            open = {entries = {provider_policy}},
                         }},
                     }),
-                    registry = fake_registry({}),
+                    registry = fake_registry({}, nil, {
+                        version = 1,
+                        plan = function()
+                            return {
+                                changes = {{op = "create", entry = provider_policy}},
+                                resolution = {modules = {
+                                    {name = "acme/consumer", version = "1.0.0"},
+                                    {name = "acme/provider", version = "1.0.0"},
+                                }},
+                                digest = "fixture",
+                            }, nil
+                        end,
+                    }),
                 }) :: any
+                local graph, graph_err = svc:resolve_install_graph("acme/consumer", "*")
+                test.is_nil(graph_err)
+                local pre = svc:plan_requirements(graph, {})
+                test.is_true(pre.applicable)
+                test.eq(pre.values["acme.consumer:scope"], "acme.provider:operators")
                 local plan, plan_err = svc:plan_install({component = "acme/consumer", version = "*"})
                 test.is_nil(plan_err)
                 test.is_true(plan.applicable)

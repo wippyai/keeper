@@ -312,46 +312,6 @@ local function entry_name(id: unknown): string?
     return tostring(id or ""):match("^[^:]+:(.+)$")
 end
 
-local function planned_entry_metadata(entries): ({[string]: string}, {string}, {DependencyBinding})
-    local resource_kinds: {[string]: string} = {}
-    local policy_groups: {string} = {}
-    local policy_group_seen: {[string]: boolean} = {}
-    local dependency_parameters: {DependencyBinding} = {}
-    for _, entry in ipairs(entries or {}) do
-        if type(entry) == "table" then
-            if entry.id and entry.kind then resource_kinds[entry.id] = entry.kind end
-            local data = type(entry.data) == "table" and entry.data or entry
-            if entry.kind == "security.policy" then
-                for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
-                    local value = trim(group)
-                    if value ~= "" and not policy_group_seen[value] then
-                        policy_group_seen[value] = true
-                        table.insert(policy_groups, value)
-                    end
-                end
-            elseif entry.kind == "ns.dependency" then
-                local component = trim(data.component)
-                local params = type(data.parameters) == "table" and data.parameters or {}
-                if component ~= "" and #params > 0 then
-                    local copied: {Parameter} = {}
-                    for _, param in ipairs(params) do
-                        if type(param) == "table" then
-                            local name = trim(param.name)
-                            if name ~= "" then
-                                table.insert(copied, { name = name, value = parameter_value(param.value) })
-                            end
-                        end
-                    end
-                    if #copied > 0 then
-                        table.insert(dependency_parameters, { component = component, parameters = copied })
-                    end
-                end
-            end
-        end
-    end
-    return resource_kinds, policy_groups, dependency_parameters
-end
-
 local function requirements_from_entries(entries)
     local out = {}
     for _, entry in ipairs(entries or {}) do
@@ -485,6 +445,46 @@ local function parameter_value(value)
     if kind == "table" then return deep_copy(value) end
     if kind == "boolean" or kind == "number" then return value end
     return tostring(value or "")
+end
+
+local function planned_entry_metadata(entries): ({[string]: string}, {string}, {DependencyBinding})
+    local resource_kinds: {[string]: string} = {}
+    local policy_groups: {string} = {}
+    local policy_group_seen: {[string]: boolean} = {}
+    local dependency_parameters: {DependencyBinding} = {}
+    for _, entry in ipairs(entries or {}) do
+        if type(entry) == "table" then
+            if entry.id and entry.kind then resource_kinds[entry.id] = entry.kind end
+            local data = type(entry.data) == "table" and entry.data or entry
+            if entry.kind == "security.policy" then
+                for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
+                    local value = trim(group)
+                    if value ~= "" and not policy_group_seen[value] then
+                        policy_group_seen[value] = true
+                        table.insert(policy_groups, value)
+                    end
+                end
+            elseif entry.kind == "ns.dependency" then
+                local component = trim(data.component)
+                local params = type(data.parameters) == "table" and data.parameters or {}
+                if component ~= "" and #params > 0 then
+                    local copied: {Parameter} = {}
+                    for _, param in ipairs(params) do
+                        if type(param) == "table" then
+                            local name = trim(param.name)
+                            if name ~= "" then
+                                table.insert(copied, { name = name, value = parameter_value(param.value) })
+                            end
+                        end
+                    end
+                    if #copied > 0 then
+                        table.insert(dependency_parameters, { component = component, parameters = copied })
+                    end
+                end
+            end
+        end
+    end
+    return resource_kinds, policy_groups, dependency_parameters
 end
 
 local function value_is_empty(value): boolean
