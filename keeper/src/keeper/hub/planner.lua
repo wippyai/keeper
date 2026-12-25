@@ -46,6 +46,7 @@ type VersionItem = {
     entry_count?: number,
     entry_kinds?: { string },
     resource_kinds?: {[string]: string},
+    resource_private?: {[string]: boolean},
     policy_groups?: { string },
     dependency_parameters?: { DependencyBinding },
     lua_modules?: { string },
@@ -80,6 +81,7 @@ type GraphNode = {
     dependencies: { HubDependencyRef },
     requirements: { HubRequirement },
     resource_kinds?: {[string]: string},
+    resource_private?: {[string]: boolean},
     policy_groups?: { string },
     dependency_parameters?: { DependencyBinding },
 }
@@ -447,14 +449,22 @@ local function parameter_value(value)
     return tostring(value or "")
 end
 
-local function planned_entry_metadata(entries): ({[string]: string}, {string}, {DependencyBinding})
+local function is_private_entry(entry): boolean
+    return type(entry) == "table" and type(entry.meta) == "table" and entry.meta.private == true
+end
+
+local function planned_entry_metadata(entries): ({[string]: string}, {string}, {DependencyBinding}, {[string]: boolean})
     local resource_kinds: {[string]: string} = {}
+    local resource_private: {[string]: boolean} = {}
     local policy_groups: {string} = {}
     local policy_group_seen: {[string]: boolean} = {}
     local dependency_parameters: {DependencyBinding} = {}
     for _, entry in ipairs(entries or {}) do
         if type(entry) == "table" then
-            if entry.id and entry.kind then resource_kinds[entry.id] = entry.kind end
+            if entry.id and entry.kind then
+                resource_kinds[entry.id] = entry.kind
+                resource_private[entry.id] = is_private_entry(entry)
+            end
             local data = type(entry.data) == "table" and entry.data or entry
             if entry.kind == "security.policy" then
                 for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
@@ -484,7 +494,7 @@ local function planned_entry_metadata(entries): ({[string]: string}, {string}, {
             end
         end
     end
-    return resource_kinds, policy_groups, dependency_parameters
+    return resource_kinds, policy_groups, dependency_parameters, resource_private
 end
 
 local function value_is_empty(value): boolean
@@ -1309,8 +1319,9 @@ function Planner:artifact_requirement_details(component, selected)
     else
         merged.requirements = inspected_artifact.requirements or {}
     end
-    local rk, pg, dp = planned_entry_metadata(inspected_artifact.entries)
+    local rk, pg, dp, rp = planned_entry_metadata(inspected_artifact.entries)
     merged.resource_kinds = rk
+    merged.resource_private = rp
     merged.policy_groups = #pg > 0 and pg or nil
     merged.dependency_parameters = #dp > 0 and dp or nil
     merged.entry_count = inspected_artifact.entry_count or merged.entry_count
@@ -1435,11 +1446,12 @@ function Planner:declared_dependency_details(component, selected)
         if ref then listed[ref] = true end
     end
 
-    local rk, pg, dp = planned_entry_metadata((inspected :: any).entries)
+    local rk, pg, dp, rp = planned_entry_metadata((inspected :: any).entries)
     local merged
     if next(rk) ~= nil or #pg > 0 or #dp > 0 then
         merged = shallow_copy(selected)
         if not merged.resource_kinds then merged.resource_kinds = rk end
+        if not merged.resource_private then merged.resource_private = rp end
         if #pg > 0 and not merged.policy_groups then merged.policy_groups = pg end
         if #dp > 0 and not merged.dependency_parameters then merged.dependency_parameters = dp end
     end
@@ -1768,6 +1780,7 @@ function Planner:resolve_install_graph(component, constraint, opts)
                                 dependencies = selected_item.dependencies or {},
                                 requirements = selected_item.requirements or {},
                                 resource_kinds = selected_item.resource_kinds,
+                                resource_private = selected_item.resource_private,
                                 policy_groups = selected_item.policy_groups,
                                 dependency_parameters = selected_item.dependency_parameters,
                                 __selected = selected_item,
@@ -2129,6 +2142,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
     end
 
     local planned_resources, loaded = shallow_copy(self.native_resources), {}
+    local planned_private = shallow_copy(self.native_private)
     local planned_policy_groups = {}
     local planned_dependency_params = {}
     local function add_planned_dependency_params(parent_module, bindings)
@@ -2151,6 +2165,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
         if node.installed ~= true or node.direct == true then
             if node.resource_kinds then
                 for id, kind in pairs(node.resource_kinds) do planned_resources[id] = kind end
+                for id, priv in pairs(node.resource_private or {}) do planned_private[id] = priv end
                 loaded[node.module] = true
             end
             for _, group in ipairs(node.policy_groups or {}) do
@@ -2188,7 +2203,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
         end
         for id, actual in pairs(planned_resources) do
             if kind_matches(kind, actual) then
-                table.insert(out, {value = id, kind = actual, source = "package"})
+                table.insert(out, {value = id, kind = actual, source = "package", private = planned_private[id] == true})
             end
         end
         table.sort(out, function(a, b) return tostring(a.value) < tostring(b.value) end)
@@ -2216,8 +2231,9 @@ function Planner:plan_requirements(graph, supplied_parameters)
                         })
                         if not artifact and kind then return nil, artifact_err end
                         if artifact then
-                            local rk, pg, dp = planned_entry_metadata(artifact.entries)
+                            local rk, pg, dp, rp = planned_entry_metadata(artifact.entries)
                             for id, entry_kind in pairs(rk) do planned_resources[id] = entry_kind end
+                            for id, priv in pairs(rp) do planned_private[id] = priv end
                             for _, group in ipairs(pg) do planned_policy_groups[group] = true end
                             add_planned_dependency_params(node.module, dp)
                             loaded[node.module] = true
@@ -2251,7 +2267,9 @@ function Planner:plan_requirements(graph, supplied_parameters)
             local meta = type(row.meta) == "table" and row.meta or {}
             local data = type(row.data) == "table" and row.data or row
             if row.kind == "security.scope" then
-                add(row.id, row.kind, meta.title, meta.comment or meta.description)
+                if not is_private_entry(row) then
+                    add(row.id, row.kind, meta.title, meta.comment or meta.description)
+                end
             elseif row.kind == "security.policy" then
                 for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
                     add(group, kind)
@@ -2285,7 +2303,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
             local value = trim(row.id)
             if value ~= "" and kind_matches(kind, row.kind) and not seen[value] then
                 seen[value] = true
-                table.insert(out, { value = value, kind = row.kind or kind })
+                table.insert(out, { value = value, kind = row.kind or kind, private = is_private_entry(row) })
             end
         end
         return effective_candidates(kind, out), nil
@@ -2398,12 +2416,18 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     return nil, err("BAD_REQUEST", "unsupported requirement value_type: " .. expected_type)
                 end
                 local registry_candidates = {}
+                local public_candidates = {}
                 local registry_candidate_set = {}
                 if expected_kind then
                     local candidates, candidates_err = registry_values_for_kind(expected_kind)
                     if not candidates then return nil, candidates_err end
                     registry_candidates = candidates
                     registry_candidate_set = candidate_set(candidates)
+                    for _, candidate in ipairs(candidates) do
+                        if (candidate :: any).private ~= true then
+                            table.insert(public_candidates, candidate)
+                        end
+                    end
                 end
 
                 -- Resource kinds resolve registry references; explicit literal
@@ -2501,7 +2525,7 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     suggestions, suggestion_seen, req, full_id, expected_kind, registry_candidate_set)
                 if not suggested then return nil, suggestion_err end
 
-                for _, candidate in ipairs(registry_candidates) do
+                for _, candidate in ipairs(public_candidates) do
                     local registry_candidate = candidate :: any
                     add_suggestion(
                         suggestions,
@@ -2546,8 +2570,8 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     value = default_value
                     source = "default"
                 end
-                if value == nil and source ~= "conflict" and #registry_candidates == 1 then
-                    value = registry_candidates[1].value
+                if value == nil and source ~= "conflict" and #public_candidates == 1 then
+                    value = public_candidates[1].value
                     source = "registry"
                 end
                 if value == nil and source ~= "conflict" then
@@ -2732,15 +2756,18 @@ function Planner:preview_dependencies(dependencies, validate_uses)
     end
     self.native_modules = {}
     self.native_resources = {}
+    self.native_private = {}
     for _, change in ipairs(plan.changes) do
         local owner = change.entry.registry and trim(change.entry.registry.owner)
         if owner and owner ~= "" then self.native_modules[owner] = true end
         if change.op == "delete" then
             desired[change.entry.id] = nil
             self.native_resources[change.entry.id] = false
+            self.native_private[change.entry.id] = nil
         else
             desired[change.entry.id] = change.entry
             self.native_resources[change.entry.id] = change.entry.kind
+            self.native_private[change.entry.id] = is_private_entry(change.entry)
         end
     end
     if validate_uses then
@@ -3300,7 +3327,7 @@ end
 function Planner:plan_install(args)
     args = args or {}
     if not self.batch_entries then
-        self.native_ownership, self.native_modules, self.native_resources, self.native_entries = nil, nil, nil, nil
+        self.native_ownership, self.native_modules, self.native_resources, self.native_private, self.native_entries = nil, nil, nil, nil, nil
         self.upgrade_snapshot, self.upgrade_parameters, self.upgrade_selection = nil, nil, nil
         self.batch_components = nil
     end
