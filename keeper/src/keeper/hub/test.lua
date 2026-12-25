@@ -4903,6 +4903,150 @@ local function define_tests()
                 test.eq(req.value_source, "default")
             end)
 
+            it("satisfies a transitive requirement from its parent ns.dependency parameters", function()
+                local svc = planner.new({
+                    catalog = fake_catalog({
+                        ["chestor/autocode"] = {{version = "0.1.33", entry_kinds = {"ns.dependency", "env.storage.file", "registry.entry"},
+                            open = {entries = {
+                                {id = "chestor.autocode.drivers:activation", kind = "registry.entry", data = {}},
+                                {id = "chestor.autocode.drivers:environment", kind = "env.storage.file", data = {}},
+                                {id = "chestor.autocode:dep.bee.drivers", kind = "ns.dependency", data = {
+                                    component = "bee/drivers",
+                                    version = ">=0.1.28",
+                                    parameters = {
+                                        {name = "bee.drivers:activation", value = "chestor.autocode.drivers:activation"},
+                                        {name = "bee.drivers:host_environment", value = "chestor.autocode.drivers:environment"},
+                                        {name = "bee.drivers:entered_values", value = "chestor.autocode.drivers:environment"},
+                                        {name = "bee.drivers:access_scope", value = "kickside.security.groups:members"},
+                                    },
+                                }},
+                            }},
+                        }},
+                        ["bee/drivers"] = {{version = "0.1.30", entry_kinds = {"ns.requirement"},
+                            open = {entries = {
+                                {id = "bee.drivers:activation", kind = "ns.requirement", data = {
+                                    default = "bee.drivers:inactive",
+                                    targets = {{entry = "bee.drivers:host", path = ".meta.activation"}},
+                                }},
+                                {id = "bee.drivers:host_environment", kind = "ns.requirement", data = {
+                                    default = "bee.drivers:environment_defaults",
+                                    meta = {value_kind = "env.storage"},
+                                    targets = {{entry = "bee.drivers.env:exec", path = ".storage"}},
+                                }},
+                                {id = "bee.drivers:entered_values", kind = "ns.requirement", data = {
+                                    default = "bee.drivers:entered_values_storage",
+                                    meta = {value_kind = "env.storage"},
+                                    targets = {{entry = "bee.drivers.env:key", path = ".storage"}},
+                                }},
+                                {id = "bee.drivers:access_scope", kind = "ns.requirement", data = {
+                                    default = "bee.drivers:users",
+                                    meta = {value_kind = "security.scope"},
+                                    targets = {{entry = "bee.drivers.security:host_access", path = ".groups +="}},
+                                }},
+                            }},
+                        }},
+                    }),
+                    registry = fake_registry({
+                        {id = "kickside.security.groups:members", kind = "security.scope", data = {}},
+                    }),
+                }) :: any
+                local plan, plan_err = svc:plan_install({component = "chestor/autocode", version = "*"})
+                test.is_nil(plan_err)
+                test.is_true(plan.applicable)
+                test.eq(#plan.missing_requirements, 0)
+                local scope_req = find_requirement(plan, "bee.drivers:access_scope")
+                test.is_false(scope_req.missing)
+                test.eq(scope_req.value, "kickside.security.groups:members")
+                test.eq(scope_req.value_source, "package_dependency")
+                local env_req = find_requirement(plan, "bee.drivers:host_environment")
+                test.is_false(env_req.missing)
+                test.eq(env_req.value, "chestor.autocode.drivers:environment")
+                test.eq(env_req.value_source, "package_dependency")
+                local act_req = find_requirement(plan, "bee.drivers:activation")
+                test.is_false(act_req.missing)
+                test.eq(act_req.value, "chestor.autocode.drivers:activation")
+                test.eq(act_req.value_source, "package_dependency")
+                test.eq(#(plan.binding_dependencies or {}), 0)
+            end)
+
+            it("reports conflict when two parents bind the same transitive requirement differently", function()
+                local svc = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/root"] = {{version = "1.0.0", entry_kinds = {"ns.dependency"},
+                            dependencies = {
+                                {org = "acme", name = "left", version = "*"},
+                                {org = "acme", name = "right", version = "*"},
+                            },
+                            open = {entries = {
+                                {id = "acme.root:dep.left", kind = "ns.dependency", data = {component = "acme/left", version = "*"}},
+                                {id = "acme.root:dep.right", kind = "ns.dependency", data = {component = "acme/right", version = "*"}},
+                            }},
+                        }},
+                        ["acme/left"] = {{version = "1.0.0", entry_kinds = {"ns.dependency"},
+                            open = {entries = {
+                                {id = "acme.left:dep.shared", kind = "ns.dependency", data = {
+                                    component = "acme/shared", version = "*",
+                                    parameters = {{name = "acme.shared:scope", value = "host:a"}},
+                                }},
+                            }},
+                        }},
+                        ["acme/right"] = {{version = "1.0.0", entry_kinds = {"ns.dependency"},
+                            open = {entries = {
+                                {id = "acme.right:dep.shared", kind = "ns.dependency", data = {
+                                    component = "acme/shared", version = "*",
+                                    parameters = {{name = "acme.shared:scope", value = "host:b"}},
+                                }},
+                            }},
+                        }},
+                        ["acme/shared"] = {{version = "1.0.0", entry_kinds = {"ns.requirement"},
+                            open = {entries = {
+                                {id = "acme.shared:scope", kind = "ns.requirement", data = {
+                                    meta = {value_kind = "security.scope"},
+                                    targets = {{entry = "acme.shared:policy", path = ".groups +="}},
+                                }},
+                            }},
+                        }},
+                    }),
+                    registry = fake_registry({
+                        {id = "host:a", kind = "security.scope", data = {}},
+                        {id = "host:b", kind = "security.scope", data = {}},
+                    }),
+                }) :: any
+                local plan, plan_err = svc:plan_install({component = "acme/root", version = "*"})
+                test.is_nil(plan_err)
+                local req = find_requirement(plan, "acme.shared:scope")
+                test.is_true(req.missing)
+                test.eq(req.value_source, "conflict")
+            end)
+
+            it("includes security.policy groups from planned packages as security.scope candidates", function()
+                local svc = planner.new({
+                    catalog = fake_catalog({
+                        ["acme/consumer"] = {{version = "1.0.0", entry_kinds = {"ns.requirement"},
+                            dependencies = {{org = "acme", name = "provider", version = "*"}},
+                            open = {entries = {{id = "acme.consumer:scope", kind = "ns.requirement", data = {
+                                default = "acme.provider:operators",
+                                meta = {value_kind = "security.scope"},
+                                targets = {{entry = "acme.consumer:policy", path = ".groups +="}},
+                            }}}},
+                        }},
+                        ["acme/provider"] = {{version = "1.0.0", entry_kinds = {"security.policy"},
+                            open = {entries = {{id = "acme.provider:policy", kind = "security.policy", data = {
+                                groups = {"acme.provider:operators"},
+                            }}}},
+                        }},
+                    }),
+                    registry = fake_registry({}),
+                }) :: any
+                local plan, plan_err = svc:plan_install({component = "acme/consumer", version = "*"})
+                test.is_nil(plan_err)
+                test.is_true(plan.applicable)
+                local req = find_requirement(plan, "acme.consumer:scope")
+                test.is_false(req.missing)
+                test.eq(req.value, "acme.provider:operators")
+                test.eq(req.value_source, "default")
+            end)
+
             it("uses a package default only when it resolves to the expected registry kind", function()
                 local svc = planner.new({
                     catalog = fake_catalog({

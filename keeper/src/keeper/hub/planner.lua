@@ -31,6 +31,10 @@ type VersionPart = {
     prerelease: string,
     raw: string,
 }
+type DependencyBinding = {
+    component: string,
+    parameters: { Parameter },
+}
 type VersionItem = {
     id?: string,
     source?: string,
@@ -42,6 +46,8 @@ type VersionItem = {
     entry_count?: number,
     entry_kinds?: { string },
     resource_kinds?: {[string]: string},
+    policy_groups?: { string },
+    dependency_parameters?: { DependencyBinding },
     lua_modules?: { string },
     size_bytes?: number,
     digest?: string,
@@ -74,6 +80,8 @@ type GraphNode = {
     dependencies: { HubDependencyRef },
     requirements: { HubRequirement },
     resource_kinds?: {[string]: string},
+    policy_groups?: { string },
+    dependency_parameters?: { DependencyBinding },
 }
 type ConstraintPart = {
     op: string,
@@ -302,6 +310,46 @@ end
 
 local function entry_name(id: unknown): string?
     return tostring(id or ""):match("^[^:]+:(.+)$")
+end
+
+local function planned_entry_metadata(entries): ({[string]: string}, {string}, {DependencyBinding})
+    local resource_kinds: {[string]: string} = {}
+    local policy_groups: {string} = {}
+    local policy_group_seen: {[string]: boolean} = {}
+    local dependency_parameters: {DependencyBinding} = {}
+    for _, entry in ipairs(entries or {}) do
+        if type(entry) == "table" then
+            if entry.id and entry.kind then resource_kinds[entry.id] = entry.kind end
+            local data = type(entry.data) == "table" and entry.data or entry
+            if entry.kind == "security.policy" then
+                for _, group in ipairs(type(data.groups) == "table" and data.groups or {}) do
+                    local value = trim(group)
+                    if value ~= "" and not policy_group_seen[value] then
+                        policy_group_seen[value] = true
+                        table.insert(policy_groups, value)
+                    end
+                end
+            elseif entry.kind == "ns.dependency" then
+                local component = trim(data.component)
+                local params = type(data.parameters) == "table" and data.parameters or {}
+                if component ~= "" and #params > 0 then
+                    local copied: {Parameter} = {}
+                    for _, param in ipairs(params) do
+                        if type(param) == "table" then
+                            local name = trim(param.name)
+                            if name ~= "" then
+                                table.insert(copied, { name = name, value = parameter_value(param.value) })
+                            end
+                        end
+                    end
+                    if #copied > 0 then
+                        table.insert(dependency_parameters, { component = component, parameters = copied })
+                    end
+                end
+            end
+        end
+    end
+    return resource_kinds, policy_groups, dependency_parameters
 end
 
 local function requirements_from_entries(entries)
@@ -1261,10 +1309,10 @@ function Planner:artifact_requirement_details(component, selected)
     else
         merged.requirements = inspected_artifact.requirements or {}
     end
-    merged.resource_kinds = {}
-    for _, entry in ipairs(inspected_artifact.entries or {}) do
-        merged.resource_kinds[entry.id] = entry.kind
-    end
+    local rk, pg, dp = planned_entry_metadata(inspected_artifact.entries)
+    merged.resource_kinds = rk
+    merged.policy_groups = #pg > 0 and pg or nil
+    merged.dependency_parameters = #dp > 0 and dp or nil
     merged.entry_count = inspected_artifact.entry_count or merged.entry_count
     merged.entry_kinds = inspected_artifact.entry_kinds or merged.entry_kinds
     merged.size_bytes = inspected_artifact.size_bytes or merged.size_bytes
@@ -1387,7 +1435,14 @@ function Planner:declared_dependency_details(component, selected)
         if ref then listed[ref] = true end
     end
 
+    local rk, pg, dp = planned_entry_metadata((inspected :: any).entries)
     local merged
+    if next(rk) ~= nil or #pg > 0 or #dp > 0 then
+        merged = shallow_copy(selected)
+        if not merged.resource_kinds then merged.resource_kinds = rk end
+        if #pg > 0 and not merged.policy_groups then merged.policy_groups = pg end
+        if #dp > 0 and not merged.dependency_parameters then merged.dependency_parameters = dp end
+    end
     for _, entry in ipairs((inspected :: any).entries or {}) do
         local data = entry.kind == "ns.dependency" and entry.data or nil
         local parsed = data and M.parse_component(data.component)
@@ -1395,6 +1450,8 @@ function Planner:declared_dependency_details(component, selected)
             listed[parsed.component] = true
             if not merged then
                 merged = shallow_copy(selected)
+            end
+            if merged.dependencies == selected.dependencies then
                 merged.dependencies = {}
                 for _, dep in ipairs(selected.dependencies or {}) do table.insert(merged.dependencies, dep) end
             end
@@ -1711,6 +1768,8 @@ function Planner:resolve_install_graph(component, constraint, opts)
                                 dependencies = selected_item.dependencies or {},
                                 requirements = selected_item.requirements or {},
                                 resource_kinds = selected_item.resource_kinds,
+                                policy_groups = selected_item.policy_groups,
+                                dependency_parameters = selected_item.dependency_parameters,
                                 __selected = selected_item,
                             }
                             if work.parent then node.parent = work.parent end
@@ -2070,11 +2129,56 @@ function Planner:plan_requirements(graph, supplied_parameters)
     end
 
     local planned_resources, loaded = shallow_copy(self.native_resources), {}
-    for _, node in ipairs(graph or {}) do
-        if (node.installed ~= true or node.direct == true) and node.resource_kinds then
-            for id, kind in pairs(node.resource_kinds) do planned_resources[id] = kind end
-            loaded[node.module] = true
+    local planned_policy_groups = {}
+    local planned_dependency_params = {}
+    local function add_planned_dependency_params(parent_module, bindings)
+        for _, binding in ipairs(bindings or {}) do
+            local target = trim(binding.component)
+            if target ~= "" then
+                local bucket = planned_dependency_params[target] or {}
+                planned_dependency_params[target] = bucket
+                for _, param in ipairs(binding.parameters or {}) do
+                    table.insert(bucket, {
+                        name = trim(param.name),
+                        value = parameter_value(param.value),
+                        parent_module = parent_module,
+                    })
+                end
+            end
         end
+    end
+    for _, node in ipairs(graph or {}) do
+        if node.installed ~= true or node.direct == true then
+            if node.resource_kinds then
+                for id, kind in pairs(node.resource_kinds) do planned_resources[id] = kind end
+                loaded[node.module] = true
+            end
+            for _, group in ipairs(node.policy_groups or {}) do
+                planned_policy_groups[group] = true
+            end
+            add_planned_dependency_params(node.module, node.dependency_parameters)
+        end
+    end
+
+    local function unique_parent_bindings(component, full_id, name)
+        local out = {}
+        local seen = {}
+        for _, param in ipairs(planned_dependency_params[component] or {}) do
+            if param.name == full_id or param.name == name then
+                local value = parameter_value(param.value)
+                if type(value) == "string" then value = trim(value) end
+                local key = value_key(value)
+                if not value_is_empty(value) and not seen[key] then
+                    seen[key] = true
+                    table.insert(out, {
+                        value = value,
+                        dependency_id = param.parent_module,
+                        component = component,
+                    })
+                end
+            end
+        end
+        return out
     end
 
     local function effective_candidates(kind, candidates)
@@ -2105,15 +2209,17 @@ function Planner:plan_requirements(graph, supplied_parameters)
         for _, node in ipairs(graph or {}) do
             if not loaded[node.module] and (node.installed ~= true or node.direct == true) then
                 for _, actual in ipairs(node.entry_kinds or {}) do
-                    if kind == nil or kind_matches(kind, actual) then
+                    if kind == nil or kind_matches(kind, actual)
+                        or (kind == "security.scope" and actual == "security.policy") then
                         local artifact, artifact_err = self:inspect_artifact(node.module, {
                             id = node.version_id, version = node.version,
                         })
                         if not artifact and kind then return nil, artifact_err end
                         if artifact then
-                            for _, entry in ipairs(artifact.entries or {}) do
-                                planned_resources[entry.id] = entry.kind
-                            end
+                            local rk, pg, dp = planned_entry_metadata(artifact.entries)
+                            for id, entry_kind in pairs(rk) do planned_resources[id] = entry_kind end
+                            for _, group in ipairs(pg) do planned_policy_groups[group] = true end
+                            add_planned_dependency_params(node.module, dp)
                             loaded[node.module] = true
                         end
                         break
@@ -2152,6 +2258,11 @@ function Planner:plan_requirements(graph, supplied_parameters)
                 end
             elseif row.kind == "registry.entry" and trim(meta.type) == "kickside.security.role" then
                 add(data.role_id, kind, meta.title, meta.comment or meta.description)
+            end
+        end
+        if not self.native_entries then
+            for group in pairs(planned_policy_groups) do
+                add(group, kind)
             end
         end
 
@@ -2340,6 +2451,21 @@ function Planner:plan_requirements(graph, supplied_parameters)
                     end
                 end
 
+                local parent_bindings = node.depth > 0 and unique_parent_bindings(node.module, full_id, name) or {}
+                for _, match in ipairs(parent_bindings) do
+                    if compatible_value(match.value) then
+                        add_suggestion(
+                            suggestions,
+                            suggestion_seen,
+                            match.value,
+                            value_label(match.value) .. " from " .. tostring(match.dependency_id),
+                            "package_dependency",
+                            match.dependency_id,
+                            expected_kind
+                        )
+                    end
+                end
+
                 local default_value = parameter_value(req.default)
                 if (expected_type == "object" or expected_type == "array") and type(default_value) == "string" and not value_is_empty(default_value) then
                     local decoded, decode_err = json.decode(default_value)
@@ -2398,6 +2524,18 @@ function Planner:plan_requirements(graph, supplied_parameters)
                         value = compatible_existing[1].value
                         source = "existing"
                     elseif #compatible_existing > 1 then
+                        source = "conflict"
+                    end
+                end
+                if value == nil and source ~= "conflict" and node.depth > 0 then
+                    local compatible_parent = {}
+                    for _, match in ipairs(parent_bindings) do
+                        if compatible_value(match.value) then table.insert(compatible_parent, match) end
+                    end
+                    if #compatible_parent == 1 then
+                        value = compatible_parent[1].value
+                        source = "package_dependency"
+                    elseif #compatible_parent > 1 then
                         source = "conflict"
                     end
                 end
@@ -2535,7 +2673,7 @@ function Planner:plan_binding_dependencies(requirements, root_entry)
     local by_module = {}
     for _, row in ipairs(requirements or {}) do
         if row.transitive == true and requirement_has_binding(row) and row.invalid ~= true
-            and row.value_source ~= "default" then
+            and row.value_source ~= "default" and row.value_source ~= "package_dependency" then
             local parameters = by_module[row.module] or {}
             by_module[row.module] = parameters
             table.insert(parameters, { name = row.parameter_name, value = row.value })
