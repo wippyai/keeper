@@ -2,8 +2,8 @@ local registry = require("registry")
 local sql = require("sql")
 local logger = require("logger")
 local consts = require("consts")
+local schema = require("schema")
 local state_ops = require("state_ops")
-local state_reader = require("state_reader")
 local materialize = require("materialize")
 
 local log = logger:named("state.reconcile")
@@ -62,47 +62,119 @@ function M.needs_update(materialized, state_entry)
 end
 local needs_update = M.needs_update
 
-local function get_state_entries(branch)
+local function deep_equal(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for k, v in pairs(a) do
+        local bv = b[k]
+        if bv == nil then return false end
+        if v ~= bv and not deep_equal(v, bv) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+function M.entries_equal(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    if a.id ~= b.id or a.kind ~= b.kind then return false end
+    if not deep_equal(a.meta, b.meta) then return false end
+    if not deep_equal(a.data, b.data) then return false end
+    return true
+end
+local entries_equal = M.entries_equal
+
+local function get_state_entries(db, branch)
     log:debug("Loading state entries", {branch = branch})
 
-    local reader, err = state_reader.for_branch(branch)
-    if err then
-        log:error("Failed to create state reader", {error = err})
-        return nil, err
-    end
-
-    local entries, err = reader:include_chunks():all()
+    local rows, err = db:query([[
+        SELECT e.id, e.kind, c.chunk_type, c.content_hash
+        FROM keeper_overlay_entries e
+        LEFT JOIN keeper_overlay_chunks c ON c.entry_id = e.id AND c.branch = e.branch
+        WHERE e.branch = ? AND e.deleted = 0
+    ]], { branch })
     if err then
         log:error("Failed to read state entries", {error = err})
         return nil, err
     end
 
-    log:debug("State entries loaded", {count = #entries})
-
-    return index_entries_by_chunks(entries), nil
-end
-
-local function get_state_edges(branch)
-    log:debug("Loading state edges", {branch = branch})
-
-    local reader, err = state_reader.for_edges(branch)
-    if err then
-        log:error("Failed to create edge reader", {error = err})
-        return nil, err
+    local entries_by_id = {}
+    local count = 0
+    for _, row in ipairs(rows or {}) do
+        local rec = entries_by_id[row.id]
+        if not rec then
+            rec = {
+                id = row.id,
+                kind = row.kind,
+                definition_hash = nil,
+                content_hash = nil,
+            }
+            entries_by_id[row.id] = rec
+            count = count + 1
+        end
+        if row.chunk_type == consts.CHUNK_TYPE.DEFINITION then
+            rec.definition_hash = row.content_hash
+        elseif row.chunk_type == consts.CHUNK_TYPE.CONTENT then
+            rec.content_hash = row.content_hash
+        end
     end
 
-    local edges, err = reader:all()
+    log:debug("State entries loaded", {count = count})
+
+    return entries_by_id, nil, count
+end
+
+local function get_state_edges(db, branch)
+    log:debug("Loading state edges", {branch = branch})
+
+    local edges, err = db:query([[
+        SELECT source_id, target_id, edge_type
+        FROM keeper_overlay_edges
+        WHERE branch = ?
+    ]], { branch })
     if err then
         log:error("Failed to read state edges", {error = err})
         return nil, err
     end
 
-    log:debug("State edges loaded", {count = #edges})
+    log:debug("State edges loaded", {count = #(edges or {})})
 
-    return index_edges_by_key(edges), nil
+    return index_edges_by_key(edges or {}), nil
 end
 
-local function reconcile()
+local function load_previous_entries(from_version, current_version)
+    if type(from_version) ~= "number" or from_version <= 0 or from_version == current_version then
+        return nil
+    end
+    if type(registry.snapshot_at) ~= "function" then
+        return nil
+    end
+    local prev_snapshot, snap_err = registry.snapshot_at(from_version)
+    if snap_err or not prev_snapshot then
+        log:debug("Previous snapshot unavailable for delta reconcile; falling back to full scan", {
+            from_version = from_version,
+            error = snap_err,
+        })
+        return nil
+    end
+    local prev_entries, entries_err = prev_snapshot:entries()
+    if entries_err or not prev_entries then
+        log:debug("Failed to read previous snapshot entries; falling back to full scan", {
+            from_version = from_version,
+            error = entries_err,
+        })
+        return nil
+    end
+    local by_id = {}
+    for _, entry in ipairs(prev_entries) do
+        by_id[entry.id] = entry
+    end
+    return by_id
+end
+
+local function reconcile(args)
     log:debug("Starting state reconciliation")
 
     log:debug("Getting registry snapshot")
@@ -119,28 +191,35 @@ local function reconcile()
         return nil, err
     end
 
-    log:debug("Retrieved registry entries", { count = #registry_entries })
+    local current_version = snapshot:version():id()
+    log:debug("Retrieved registry entries", { count = #registry_entries, version = current_version })
+
+    local db, db_err = sql.get(consts.DATABASE.RESOURCE_ID)
+    if db_err then
+        log:error("Failed to connect to database", { error = db_err })
+        return nil, consts.ERRORS.DB_CONNECTION_FAILED .. ": " .. db_err
+    end
+
+    local _, schema_err = schema.ensure(db)
+    if schema_err then
+        db:release()
+        log:error("Failed to ensure state schema", { error = schema_err })
+        return nil, consts.ERRORS.DB_OPERATION_FAILED .. ": " .. schema_err
+    end
 
     log:debug("Loading state entries from database")
-    local state_entries, err = get_state_entries(consts.BRANCH.MAIN)
-    if err then
-        log:error("Failed to get state entries", { error = err })
-        return nil, err
+    local state_entries, entries_err, state_count = get_state_entries(db, consts.BRANCH.MAIN)
+    if entries_err then
+        db:release()
+        log:error("Failed to get state entries", { error = entries_err })
+        return nil, entries_err
     end
 
-    log:debug("Loading state edges from database")
-    local state_edges, err = get_state_edges(consts.BRANCH.MAIN)
-    if err then
-        log:error("Failed to get state edges", { error = err })
-        return nil, err
-    end
+    local from_version = type(args) == "table" and tonumber(args.from_version) or nil
+    local prev_by_id = (state_count > 0) and load_previous_entries(from_version, current_version) or nil
+    local state_edges = nil
 
-    local state_count = 0
-    for _ in pairs(state_entries) do
-        state_count = state_count + 1
-    end
-
-    log:debug("Retrieved state entries", { count = state_count })
+    log:debug("Retrieved state entries", { count = state_count, delta = prev_by_id ~= nil })
     log:debug("Starting entry reconciliation", { total = #registry_entries })
 
     local commands = {}
@@ -173,14 +252,21 @@ local function reconcile()
 
         registry_ids[entry.id] = true
 
+        local state_entry = state_entries[entry.id]
+        if prev_by_id and state_entry and state_entry.definition_hash ~= nil then
+            local prev_entry = prev_by_id[entry.id]
+            if prev_entry and entries_equal(prev_entry, entry) then
+                stats.unchanged = stats.unchanged + 1
+                goto continue
+            end
+        end
+
         local materialized, mat_err = materialize.entry(entry)
         if not materialized then
             log:warn("Failed to materialize entry", { id = entry.id, error = mat_err })
             stats.failed = stats.failed + 1
             goto continue
         end
-
-        local state_entry = state_entries[entry.id]
 
         if not state_entry then
             local cmd, cmd_err = materialize.to_set_command(materialized, consts.BRANCH.MAIN)
@@ -214,6 +300,16 @@ local function reconcile()
             end
         else
             stats.unchanged = stats.unchanged + 1
+
+            if state_edges == nil then
+                local loaded_edges, edges_err = get_state_edges(db, consts.BRANCH.MAIN)
+                if edges_err then
+                    db:release()
+                    log:error("Failed to get state edges", { error = edges_err })
+                    return nil, edges_err
+                end
+                state_edges = loaded_edges
+            end
 
             local edges = materialize.extract_edges(entry)
             for _, edge in ipairs(edges) do
@@ -252,11 +348,12 @@ local function reconcile()
     })
 
     if #commands == 0 then
+        db:release()
         log:debug("No changes to apply")
         return {
             success = true,
             changes_made = false,
-            version = snapshot:version():id(),
+            version = current_version,
             stats = stats
         }
     end
@@ -269,12 +366,6 @@ local function reconcile()
         batch_size = batch_size,
         total_batches = total_batches
     })
-
-    local db, db_err = sql.get(consts.DATABASE.RESOURCE_ID)
-    if db_err then
-        log:error("Failed to connect to database", { error = db_err })
-        return nil, consts.ERRORS.DB_CONNECTION_FAILED .. ": " .. db_err
-    end
 
     for i = 1, #commands, batch_size do
         local batch_end = math.min(i + batch_size - 1, #commands)
@@ -322,7 +413,7 @@ local function reconcile()
     return {
         success = true,
         changes_made = true,
-        version = snapshot:version():id(),
+        version = current_version,
         stats = stats,
         commands_sent = #commands
     }
@@ -331,7 +422,7 @@ end
 local function run(args)
     log:debug("State reconciliation worker starting")
 
-    local result, err = reconcile()
+    local result, err = reconcile(args)
     if err then
         log:error("Reconciliation failed", { error = err })
         return { success = false, error = err }

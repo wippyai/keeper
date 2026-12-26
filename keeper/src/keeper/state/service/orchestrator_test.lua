@@ -468,6 +468,94 @@ local function define_tests()
             test.eq(sent[1].body.error, "write failed")
             test.eq(result.last_sync_version, version)
         end)
+
+        it("passes from_version only after database_ready is established", function()
+            local version = registry.current_version():id()
+            local _, spawned = run_steps({
+                function() return { worker = 1, result = { success = true, version = version } } end,
+                function() return change(version + 1) end,
+                function() return { worker = 2, result = { success = true, version = version + 1 } } end,
+                function() return change(version + 2, { is_version_operation = true, changeset = {} }) end,
+                function() return { worker = 3, result = { success = false, error = "boom" } } end,
+                function() return change(version + 3, { is_version_operation = true, changeset = {} }) end,
+                function() return { worker = 4, result = { success = true, version = version + 3 } } end,
+            })
+            -- Startup reconcile has no from_version
+            test.is_nil(spawned[1].args)
+            -- Incremental sync after database_ready passes last_sync_version
+            test.eq(spawned[2].id, "keeper.state.service:sync")
+            test.eq(spawned[2].args.from_version, version)
+            -- Reconcile after database_ready passes last_sync_version
+            test.eq(spawned[3].id, "keeper.state.service:reconcile")
+            test.eq(spawned[3].args.from_version, version + 1)
+            -- Reconcile after a failure clears from_version to force a full scan
+            test.eq(spawned[4].id, "keeper.state.service:reconcile")
+            test.is_nil(spawned[4].args)
+        end)
+
+        it("delta reconciliation skips unchanged entries and applies create, update, and delete", function()
+            local id_keep = "test.delta:keep_" .. uuid.v4():gsub("-", "")
+            local id_mut = "test.delta:mut_" .. uuid.v4():gsub("-", "")
+            local id_new = "test.delta:new_" .. uuid.v4():gsub("-", "")
+
+            local cleanup_ids = { id_keep, id_mut, id_new }
+            local ok, run_err = pcall(function()
+                -- Create baseline entries and run full reconcile
+                local c1 = registry.snapshot():changes()
+                c1:create({ id = id_keep, kind = "registry.entry", data = { v = 1 } })
+                c1:create({ id = id_mut, kind = "registry.entry", data = { v = 1 } })
+                local v_base, e1 = c1:apply()
+                test.is_nil(e1)
+
+                local r1 = reconcile.run()
+                test.is_true(r1.success)
+
+                -- Update id_mut, create id_new, leave id_keep unchanged
+                local c2 = registry.snapshot():changes()
+                c2:update({ id = id_mut, kind = "registry.entry", data = { v = 2 } })
+                c2:create({ id = id_new, kind = "registry.entry", data = { v = 10 } })
+                local v_next, e2 = c2:apply()
+                test.is_nil(e2)
+
+                local r2 = reconcile.run({ from_version = v_base:id() })
+                test.is_true(r2.success)
+                test.is_true(r2.changes_made)
+                test.eq(r2.version, v_next:id())
+                test.eq(r2.stats.created, 1)
+                test.eq(r2.stats.updated, 1)
+                test.is_true(r2.stats.unchanged > 0)
+
+                local row_new = reflected(id_new)
+                test.eq(row_new.deleted, 0)
+                local row_mut = reflected(id_mut)
+                test.is_true(row_mut.chunks[1].content:find("v: 2", 1, true) ~= nil)
+
+                -- Delete id_new and verify delta reconcile deletes it from state
+                local c3 = registry.snapshot():changes()
+                c3:delete(id_new)
+                local _, e3 = c3:apply()
+                test.is_nil(e3)
+
+                local r3 = reconcile.run({ from_version = v_next:id() })
+                test.is_true(r3.success)
+                test.is_true(r3.changes_made)
+                local row_del = reflected(id_new)
+                test.eq(row_del.deleted, 1)
+            end)
+
+            -- Always clean up test entries from registry
+            local snap = registry.snapshot()
+            local c_clean = snap:changes()
+            local removed = false
+            for _, cid in ipairs(cleanup_ids) do
+                if snap:get(cid) then
+                    c_clean:delete(cid)
+                    removed = true
+                end
+            end
+            if removed then c_clean:apply() end
+            if not ok then error(run_err) end
+        end)
     end)
 end
 

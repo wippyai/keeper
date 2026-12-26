@@ -20,6 +20,7 @@ type SyncArgs = {
     changeset: {RegistryChange}?,
     version: unknown?,
     is_version_operation: boolean?,
+    from_version: unknown?,
 }
 
 function M.requires_reconciliation(changeset)
@@ -115,6 +116,7 @@ local function run(args: SyncArgs, deps)
         local result, reconcile_err = reconcile_mod.run({
             reason = "dependency directive changed",
             version = args.version,
+            from_version = args.from_version,
         })
         if not result or result.success == false then
             return {

@@ -53,8 +53,8 @@ entries:
     imports:
       consts: keeper.state:consts
       materialize: keeper.state.persist:materialize
+      schema: keeper.state.persist:schema
       state_ops: keeper.state.persist:ops
-      state_reader: keeper.state.persist:reader
     method: run
 
   # keeper.state.service:sync
