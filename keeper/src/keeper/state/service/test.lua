@@ -547,6 +547,75 @@ local function define_tests()
             end)
         end)
 
+        describe("reconcile.can_skip_unchanged", function()
+            it("does not skip content-producing entries when state content_hash is nil", function()
+                local entry = {
+                    id = "ns:fn",
+                    kind = "function.lua",
+                    meta = { type = "handler" },
+                    data = { source = "return 1", method = "handler" },
+                }
+                local prev = {
+                    id = "ns:fn",
+                    kind = "function.lua",
+                    meta = { type = "handler" },
+                    data = { source = "return 1", method = "handler" },
+                }
+                test.is_false(reconcile.can_skip_unchanged(entry, prev, {
+                    id = "ns:fn",
+                    definition_hash = "d1",
+                    content_hash = nil,
+                }))
+                test.is_true(reconcile.can_skip_unchanged(entry, prev, {
+                    id = "ns:fn",
+                    definition_hash = "d1",
+                    content_hash = "c1",
+                }))
+            end)
+
+            it("skips unchanged entries that do not produce a content chunk even when content_hash is nil", function()
+                local endpoint = {
+                    id = "ns:ep",
+                    kind = "http.endpoint",
+                    data = { method = "GET", path = "/health" },
+                }
+                local endpoint_prev = {
+                    id = "ns:ep",
+                    kind = "http.endpoint",
+                    data = { method = "GET", path = "/health" },
+                }
+                test.is_true(reconcile.can_skip_unchanged(endpoint, endpoint_prev, {
+                    id = "ns:ep",
+                    definition_hash = "d1",
+                    content_hash = nil,
+                }))
+
+                local file_ref = {
+                    id = "ns:ref",
+                    kind = "function.lua",
+                    data = { source = "file://ref.lua" },
+                }
+                local file_ref_prev = {
+                    id = "ns:ref",
+                    kind = "function.lua",
+                    data = { source = "file://ref.lua" },
+                }
+                test.is_true(reconcile.can_skip_unchanged(file_ref, file_ref_prev, {
+                    id = "ns:ref",
+                    definition_hash = "d2",
+                    content_hash = nil,
+                }))
+            end)
+
+            it("does not skip when state definition_hash is nil or entries differ", function()
+                local a = { id = "ns:a", kind = "registry.entry", data = { v = 1 } }
+                local b = { id = "ns:a", kind = "registry.entry", data = { v = 2 } }
+                test.is_false(reconcile.can_skip_unchanged(a, a, { id = "ns:a", definition_hash = nil }))
+                test.is_false(reconcile.can_skip_unchanged(a, b, { id = "ns:a", definition_hash = "d1" }))
+                test.is_false(reconcile.can_skip_unchanged(a, nil, { id = "ns:a", definition_hash = "d1" }))
+            end)
+        end)
+
         describe("sync.run from_version forwarding", function()
             it("forwards from_version to dependency reconciliation", function()
                 local captured_from = nil

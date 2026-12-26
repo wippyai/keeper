@@ -556,6 +556,84 @@ local function define_tests()
             if removed then c_clean:apply() end
             if not ok then error(run_err) end
         end)
+
+        it("delta reconciliation repairs missing content chunks on otherwise unchanged entries", function()
+            local id_code = "test.delta:code_" .. uuid.v4():gsub("-", "")
+            local id_other = "test.delta:other_" .. uuid.v4():gsub("-", "")
+            local cleanup_ids = { id_code, id_other }
+
+            local ok, run_err = pcall(function()
+                local c1 = registry.snapshot():changes()
+                c1:create({
+                    id = id_code,
+                    kind = "library.lua",
+                    data = { source = "return { repaired = true }" },
+                })
+                local v_base, e1 = c1:apply()
+                test.is_nil(e1)
+
+                local r1 = reconcile.run()
+                test.is_true(r1.success)
+
+                -- Overwrite state entry with definition-only (simulating missing content chunk)
+                local mat, mat_err = materialize.entry({
+                    id = id_code,
+                    kind = "library.lua",
+                    data = { source = "return { repaired = true }" },
+                })
+                test.is_nil(mat_err)
+                local _, drop_content_err = state_ops.apply_commands({
+                    {
+                        type = "set_entry",
+                        payload = {
+                            id = id_code,
+                            kind = "library.lua",
+                            definition = mat.definition,
+                            content = nil,
+                            branch = "main",
+                        },
+                    },
+                })
+                test.is_nil(drop_content_err)
+
+                local broken = reflected(id_code)
+                test.eq(#broken.chunks, 1)
+                test.eq(broken.chunks[1].type, "definition")
+
+                -- Advance registry version with an unrelated entry so id_code is unchanged between v_base and v_next
+                local c2 = registry.snapshot():changes()
+                c2:create({ id = id_other, kind = "registry.entry", data = { v = 1 } })
+                local _, e2 = c2:apply()
+                test.is_nil(e2)
+
+                local r2 = reconcile.run({ from_version = v_base:id() })
+                test.is_true(r2.success)
+                test.is_true(r2.changes_made)
+                test.eq(r2.stats.created, 1)
+                test.eq(r2.stats.updated, 1)
+
+                local fixed = reflected(id_code)
+                local has_def, has_content = false, false
+                for _, ch in ipairs(fixed.chunks or {}) do
+                    if ch.type == "definition" then has_def = true end
+                    if ch.type == "content" and ch.content == "return { repaired = true }" then has_content = true end
+                end
+                test.is_true(has_def)
+                test.is_true(has_content)
+            end)
+
+            local snap = registry.snapshot()
+            local c_clean = snap:changes()
+            local removed = false
+            for _, cid in ipairs(cleanup_ids) do
+                if snap:get(cid) then
+                    c_clean:delete(cid)
+                    removed = true
+                end
+            end
+            if removed then c_clean:apply() end
+            if not ok then error(run_err) end
+        end)
     end)
 end
 

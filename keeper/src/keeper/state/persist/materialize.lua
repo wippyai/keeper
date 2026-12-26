@@ -45,12 +45,45 @@ function materialize.get_file_config(entry: RegistryEntry): FileConfig?
     return { extension = extension, source_field = source_field }
 end
 
-local header_cache = {}
+function materialize.has_content(entry: unknown): boolean
+    if type(entry) ~= "table" then
+        return false
+    end
+    local rec = entry :: {[string]: unknown}
+    if type(rec.kind) ~= "string" then
+        return false
+    end
+    local extension, source_field = get_file_config(rec)
+    if not extension or not source_field then
+        return false
+    end
+    if type(rec.data) ~= "table" then
+        return false
+    end
+    local data = rec.data :: {[string]: unknown}
+    local field_value = data[source_field]
+    return type(field_value) == "string" and field_value ~= "" and field_value:match("^file://") == nil
+end
+
+local HEADER_CACHE_MAX = 4096
+local header_cache: {[string]: string} = {}
+local header_cache_size = 0
 local HEADER_YAML_OPTS = {
     indent = 2,
     field_order = consts.FIELD_ORDER,
     sort_unordered = true
 }
+
+materialize.HEADER_CACHE_MAX = HEADER_CACHE_MAX
+
+function materialize.header_cache_size(): number
+    return header_cache_size
+end
+
+function materialize.clear_header_cache()
+    header_cache = {}
+    header_cache_size = 0
+end
 
 local function get_header_yaml(entry_ns: string)
     local cached = header_cache[entry_ns]
@@ -64,7 +97,12 @@ local function get_header_yaml(entry_ns: string)
     if err then
         return nil, "Failed to encode header: " .. err
     end
+    if header_cache_size >= HEADER_CACHE_MAX then
+        header_cache = {}
+        header_cache_size = 0
+    end
     header_cache[entry_ns] = header_yaml
+    header_cache_size = header_cache_size + 1
     return header_yaml, nil
 end
 
