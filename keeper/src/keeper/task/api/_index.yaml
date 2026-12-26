@@ -239,6 +239,7 @@ entries:
     modules:
       - http
       - sql
+      - logger
     imports:
       admin_http: keeper.mcp.auth:admin_http
       task_consts: keeper.task:consts
@@ -285,6 +286,7 @@ entries:
     modules:
       - http
       - sql
+      - logger
     imports:
       admin_http: keeper.mcp.auth:admin_http
       task_consts: keeper.task:consts

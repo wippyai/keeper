@@ -1,7 +1,9 @@
 local http = require("http")
 local registry = require("registry")
 local time = require("time")
+local logger = require("logger")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.tests.api.discover")
 
 local function handler()
     local res = http.response()
@@ -20,9 +22,10 @@ local function handler()
 
     local tests, err = registry.find(options)
     if err then
+        log:error("failed to discover tests", { error = tostring(err) })
         res:set_status(500)
         res:set_content_type("application/json")
-        res:write_json({ success = false, error = tostring(err) })
+        res:write_json({ success = false, error = "Failed to discover tests" })
         return
     end
 

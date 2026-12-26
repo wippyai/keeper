@@ -1,7 +1,9 @@
 local http = require("http")
 local env = require("env")
 local registry = require("registry")
+local logger = require("logger")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.gov.env.api.list_variables")
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -11,9 +13,10 @@ local function handler()
 
     local entries, err = registry.find({ [".kind"] = "env.variable" })
     if not entries then
+        log:error("failed to find environment variables", { error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Failed to find environment variables: " .. (err or "unknown error") })
+        res:write_json({ success = false, error = "Failed to list environment variables" })
         return
     end
 
