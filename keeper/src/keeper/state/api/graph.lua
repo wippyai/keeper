@@ -1,6 +1,8 @@
 local http = require("http")
+local logger = require("logger")
 local state_reader = require("state_reader")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.state.api.graph")
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -12,9 +14,10 @@ local function handler()
 
     local entry_reader, err = state_reader.for_branch("main")
     if err or not entry_reader then
+        log:error("state graph entry reader failed", { error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Reader failed: " .. tostring(err) })
+        res:write_json({ success = false, error = "Failed to load state graph" })
         return
     end
 
@@ -24,9 +27,10 @@ local function handler()
 
     local entries, entries_err = entry_reader:all()
     if entries_err then
+        log:error("state graph entries query failed", { error = tostring(entries_err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Entries failed: " .. tostring(entries_err) })
+        res:write_json({ success = false, error = "Failed to load state graph" })
         return
     end
 
@@ -39,17 +43,19 @@ local function handler()
 
     local edge_reader, edge_reader_err = state_reader.for_edges("main")
     if edge_reader_err or not edge_reader then
+        log:error("state graph edge reader failed", { error = tostring(edge_reader_err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Edge reader failed: " .. tostring(edge_reader_err) })
+        res:write_json({ success = false, error = "Failed to load state graph" })
         return
     end
 
     local raw_edges, raw_edges_err = edge_reader:all()
     if raw_edges_err then
+        log:error("state graph edges query failed", { error = tostring(raw_edges_err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Edges failed: " .. tostring(raw_edges_err) })
+        res:write_json({ success = false, error = "Failed to load state graph" })
         return
     end
 

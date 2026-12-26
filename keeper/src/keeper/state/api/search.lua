@@ -1,8 +1,10 @@
 -- GET /keeper/state/search: full-text search across state entries, ordered by
 -- ascending id and capped to limit.
 local http = require("http")
+local logger = require("logger")
 local state_reader = require("state_reader")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.state.api.search")
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -24,9 +26,10 @@ local function handler()
 
     local reader, reader_err = state_reader.for_branch("main")
     if not reader then
+        log:error("state reader unavailable", { error = tostring(reader_err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = reader_err or "Reader unavailable" })
+        res:write_json({ success = false, error = "State reader unavailable" })
         return
     end
 
@@ -36,9 +39,10 @@ local function handler()
 
     local entries, err = reader:all()
     if err then
+        log:error("state search query failed", { error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Query failed: " .. tostring(err) })
+        res:write_json({ success = false, error = "State search failed" })
         return
     end
 

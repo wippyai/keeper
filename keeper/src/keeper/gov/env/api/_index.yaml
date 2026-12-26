@@ -12,6 +12,7 @@ entries:
       - http
       - env
       - registry
+      - logger
     imports:
       admin_http: keeper.mcp.auth:admin_http
     method: handler
@@ -35,6 +36,7 @@ entries:
     modules:
       - http
       - env
+      - logger
     imports:
       admin_http: keeper.mcp.auth:admin_http
     method: handler

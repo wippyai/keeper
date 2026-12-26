@@ -1,6 +1,8 @@
 local http = require("http")
 local process = require("process")
+local logger = require("logger")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.pm.api.terminate")
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -18,9 +20,10 @@ local function handler()
 
     local ok, err = process.terminate(tostring(body.pid))
     if err then
+        log:error("failed to terminate process", { pid = tostring(body.pid), error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = tostring(err) })
+        res:write_json({ success = false, error = "Failed to terminate process" })
         return
     end
 

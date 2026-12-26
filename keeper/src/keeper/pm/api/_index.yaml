@@ -69,6 +69,7 @@ entries:
     modules:
       - http
       - process
+      - logger
     imports:
       admin_http: keeper.mcp.auth:admin_http
     method: handler

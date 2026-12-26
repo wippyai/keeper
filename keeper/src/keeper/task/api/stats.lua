@@ -1,7 +1,9 @@
 local http = require("http")
+local logger = require("logger")
 local admin_http = require("admin_http")
 local sql  = require("sql")
 local consts  = require("task_consts")
+local log = logger:named("keeper.task.api.stats")
 
 local M = {}
 
@@ -48,18 +50,20 @@ function M.handler()
 
     local db, derr = sql.get(consts.DATABASE.RESOURCE_ID)
     if derr or not db then
+        log:error("keeper stats db unavailable", { error = tostring(derr) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = tostring(derr or "db unavailable") })
+        res:write_json({ success = false, error = "Service unavailable" })
         return
     end
 
     local stats, err = M.compute(db)
     db:release()
     if err then
+        log:error("keeper stats query failed", { error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = tostring(err) })
+        res:write_json({ success = false, error = "Failed to load stats" })
         return
     end
 

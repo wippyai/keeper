@@ -1,6 +1,8 @@
 local http = require("http")
 local env = require("env")
+local logger = require("logger")
 local admin_http = require("admin_http")
+local log = logger:named("keeper.gov.env.api.set_variable")
 local function handler()
     local res = http.response()
     local req = http.request()
@@ -18,7 +20,7 @@ local function handler()
     if perr then
         res:set_status(http.STATUS.BAD_REQUEST)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Failed to parse JSON body: " .. perr })
+        res:write_json({ success = false, error = "Invalid JSON request body" })
         return
     end
 
@@ -37,9 +39,10 @@ local function handler()
 
     local ok, err = env.set(tostring(body.key), tostring(body.value))
     if not ok then
+        log:error("failed to set environment variable", { key = tostring(body.key), error = tostring(err) })
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:set_content_type(http.CONTENT.JSON)
-        res:write_json({ success = false, error = "Failed to set environment variable: " .. (err or "unknown error") .. " on " .. body.key })
+        res:write_json({ success = false, error = "Failed to set environment variable" })
         return
     end
 
