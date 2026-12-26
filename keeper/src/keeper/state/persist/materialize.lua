@@ -45,6 +45,29 @@ function materialize.get_file_config(entry: RegistryEntry): FileConfig?
     return { extension = extension, source_field = source_field }
 end
 
+local header_cache = {}
+local HEADER_YAML_OPTS = {
+    indent = 2,
+    field_order = consts.FIELD_ORDER,
+    sort_unordered = true
+}
+
+local function get_header_yaml(entry_ns: string)
+    local cached = header_cache[entry_ns]
+    if cached then
+        return cached, nil
+    end
+    local header_yaml, err = yaml.encode({
+        version = "1.0",
+        namespace = entry_ns
+    }, HEADER_YAML_OPTS)
+    if err then
+        return nil, "Failed to encode header: " .. err
+    end
+    header_cache[entry_ns] = header_yaml
+    return header_yaml, nil
+end
+
 local function build_yaml_entry(entry: RegistryEntry)
     local entry_ns, entry_name = entry.id:match("([^:]+):(.+)")
     if not entry_ns or not entry_name then
@@ -66,11 +89,7 @@ local function build_yaml_entry(entry: RegistryEntry)
         end
     end
 
-    local entry_yaml, err = yaml.encode(yaml_entry, {
-        indent = 2,
-        field_order = consts.FIELD_ORDER,
-        sort_unordered = true
-    })
+    local entry_yaml, err = yaml.encode(yaml_entry, HEADER_YAML_OPTS)
 
     if err then
         return nil, "Failed to encode entry YAML: " .. err
@@ -99,17 +118,9 @@ function materialize.entry(raw_entry: unknown)
         return nil, "Invalid entry ID format: " .. entry.id
     end
 
-    local header_yaml, err = yaml.encode({
-        version = "1.0",
-        namespace = entry_ns
-    }, {
-        indent = 2,
-        field_order = consts.FIELD_ORDER,
-        sort_unordered = true
-    })
-
+    local header_yaml, err = get_header_yaml(entry_ns)
     if err then
-        return nil, "Failed to encode header: " .. err
+        return nil, err
     end
 
     local extension, source_field = get_file_config(entry)
@@ -284,101 +295,95 @@ function materialize.to_delete_command(entry_id, branch)
     }
 end
 
-local function extract_value(value)
-    if type(value) == "string" and value ~= "" then
-        return {value}
-    elseif type(value) == "table" then
-        local results = {}
-        for _, v in ipairs(value) do
-            if type(v) == "string" and v ~= "" then
-                table.insert(results, v)
-            end
+local COMPILED_DEPENDENCY_PATHS = {}
+for edge_type, paths in pairs(consts.DEPENDENCY_PATHS) do
+    for _, path in ipairs(paths) do
+        local segs = {}
+        for part in path:gmatch("[^%.]+") do
+            table.insert(segs, part)
         end
-        return results
+        if #segs >= 2 then
+            local root = table.remove(segs, 1)
+            local has_wildcard = false
+            for i = 1, #segs do
+                if segs[i] == "*" then
+                    has_wildcard = true
+                    break
+                end
+            end
+            table.insert(COMPILED_DEPENDENCY_PATHS, {
+                edge_type = edge_type,
+                root = root,
+                segs = segs,
+                seg_count = #segs,
+                has_wildcard = has_wildcard,
+                is_modules = (path == "data.modules"),
+            })
+        end
     end
-    return {}
 end
 
-local function extract_from_nested(data, path_parts, index)
-    if not data or index > #path_parts then
-        return {}
-    end
-
-    local segment = path_parts[index]
-
-    if segment == "*" then
-        local results = {}
-        if type(data) == "table" then
-            for _, value in pairs(data) do
-                if index == #path_parts then
-                    local extracted = extract_value(value)
-                    for _, v in ipairs(extracted) do
-                        table.insert(results, v)
-                    end
-                else
-                    local nested = extract_from_nested(value, path_parts, index + 1)
-                    for _, v in ipairs(nested) do
-                        table.insert(results, v)
-                    end
+local function emit_edge_value(value, entry_id, entry_ns, edge_type, is_modules, seen, edges)
+    if type(value) == "string" then
+        if value ~= "" then
+            local resolved = (is_modules or value:find(":", 1, true)) and value or (entry_ns .. ":" .. value)
+            local key = resolved .. "|" .. edge_type
+            if not seen[key] then
+                seen[key] = true
+                edges[#edges + 1] = {
+                    source_id = entry_id,
+                    target_id = resolved,
+                    edge_type = edge_type,
+                    metadata = {}
+                }
+            end
+        end
+    elseif type(value) == "table" then
+        for i = 1, #value do
+            local v = value[i]
+            if type(v) == "string" and v ~= "" then
+                local resolved = (is_modules or v:find(":", 1, true)) and v or (entry_ns .. ":" .. v)
+                local key = resolved .. "|" .. edge_type
+                if not seen[key] then
+                    seen[key] = true
+                    edges[#edges + 1] = {
+                        source_id = entry_id,
+                        target_id = resolved,
+                        edge_type = edge_type,
+                        metadata = {}
+                    }
                 end
             end
         end
-        return results
     end
-
-    if type(data) ~= "table" or not data[segment] then
-        return {}
-    end
-
-    if index == #path_parts then
-        return extract_value(data[segment])
-    end
-
-    return extract_from_nested(data[segment], path_parts, index + 1)
 end
 
-local function extract_dependencies_from_path(entry, path)
-    local parts = {}
-    for part in path:gmatch("[^%.]+") do
-        table.insert(parts, part)
+local function walk_nested_edges(data, segs, index, seg_count, entry_id, entry_ns, edge_type, is_modules, seen, edges)
+    if type(data) ~= "table" then
+        return
     end
-
-    if #parts == 0 then
-        return {}
+    local segment = segs[index]
+    if segment == "*" then
+        if index == seg_count then
+            for _, value in pairs(data) do
+                emit_edge_value(value, entry_id, entry_ns, edge_type, is_modules, seen, edges)
+            end
+        else
+            for _, value in pairs(data) do
+                walk_nested_edges(value, segs, index + 1, seg_count, entry_id, entry_ns, edge_type, is_modules, seen, edges)
+            end
+        end
+        return
     end
-
-    local root = parts[1]
-    local data = nil
-
-    if root == "meta" then
-        data = entry.meta
-    elseif root == "data" then
-        data = entry.data
+    local next_val = data[segment]
+    if next_val == nil then
+        return
+    end
+    if index == seg_count then
+        emit_edge_value(next_val, entry_id, entry_ns, edge_type, is_modules, seen, edges)
     else
-        return {}
+        walk_nested_edges(next_val, segs, index + 1, seg_count, entry_id, entry_ns, edge_type, is_modules, seen, edges)
     end
-
-    if not data or #parts == 1 then
-        return {}
-    end
-
-    return extract_from_nested(data, parts, 2)
-end
-
-local function resolve_id(value, entry_namespace, path)
-    if type(value) ~= "string" or value == "" then
-        return value
-    end
-
-    if value:match(":") then
-        return value
-    end
-
-    if path == "data.modules" then
-        return value
-    end
-
-    return entry_namespace .. ":" .. value
 end
 
 function materialize.extract_edges(entry)
@@ -393,25 +398,40 @@ function materialize.extract_edges(entry)
         return edges
     end
 
+    local meta = entry.meta
+    local data = entry.data
+    if not meta and not data then
+        return edges
+    end
+
     local seen = {}
+    local entry_id = entry.id
 
-    for edge_type, paths in pairs(consts.DEPENDENCY_PATHS) do
-        for _, path in ipairs(paths) do
-            local deps = extract_dependencies_from_path(entry, path)
-
-            for _, dep_id in ipairs(deps) do
-                local resolved_id = resolve_id(dep_id, entry_ns, path)
-
-                local key = resolved_id .. "|" .. edge_type
-                if not seen[key] then
-                    seen[key] = true
-                    table.insert(edges, {
-                        source_id = entry.id,
-                        target_id = resolved_id,
-                        edge_type = edge_type,
-                        metadata = {}
-                    })
+    for i = 1, #COMPILED_DEPENDENCY_PATHS do
+        local spec = COMPILED_DEPENDENCY_PATHS[i]
+        local root_tbl = (spec.root == "meta") and meta or data
+        if root_tbl then
+            local segs = spec.segs
+            local seg_count = spec.seg_count
+            if seg_count == 1 and not spec.has_wildcard then
+                local val = root_tbl[segs[1]]
+                if val ~= nil then
+                    emit_edge_value(val, entry_id, entry_ns, spec.edge_type, spec.is_modules, seen, edges)
                 end
+            elseif not spec.has_wildcard then
+                local node = root_tbl
+                for s = 1, seg_count do
+                    if type(node) ~= "table" then
+                        node = nil
+                        break
+                    end
+                    node = node[segs[s]]
+                end
+                if node ~= nil then
+                    emit_edge_value(node, entry_id, entry_ns, spec.edge_type, spec.is_modules, seen, edges)
+                end
+            else
+                walk_nested_edges(root_tbl, segs, 1, seg_count, entry_id, entry_ns, spec.edge_type, spec.is_modules, seen, edges)
             end
         end
     end

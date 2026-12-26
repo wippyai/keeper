@@ -74,9 +74,11 @@ local function spawn_reconciliation(state)
         return
     end
 
+    local from_version = state.database_ready and state.last_sync_version or nil
     state.database_ready = false
-    log:debug("Spawning reconciliation worker", { version = state.pending_version })
-    local pid, err = process.spawn_monitored("keeper.state.service:reconcile", consts.PROCESS_HOST)
+    log:debug("Spawning reconciliation worker", { version = state.pending_version, from_version = from_version })
+    local args = from_version ~= nil and { from_version = from_version } or nil
+    local pid, err = process.spawn_monitored("keeper.state.service:reconcile", consts.PROCESS_HOST, args)
     if not pid then
         log:error("Failed to spawn reconciliation worker", { error = err })
         respond_to_changes(state.pending_responses, { success = false, error = err })
@@ -99,10 +101,16 @@ local function spawn_sync_worker(state, changeset: {RegistryChange}, version, is
         is_version_operation = is_version_operation
     })
 
+    local from_version = state.database_ready and state.last_sync_version or nil
     local pid, err = process.spawn_monitored(
         "keeper.state.service:sync",
         consts.PROCESS_HOST,
-        { changeset = changeset, version = version, is_version_operation = is_version_operation }
+        {
+            changeset = changeset,
+            version = version,
+            is_version_operation = is_version_operation,
+            from_version = from_version,
+        }
     )
 
     if not pid then

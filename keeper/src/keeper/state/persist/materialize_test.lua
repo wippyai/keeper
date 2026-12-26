@@ -260,6 +260,35 @@ local function define_tests()
                 test.not_nil(cmds)
                 test.eq(#cmds, 0)
             end)
+
+            it("extracts nested security and lifecycle edges alongside wildcard imports", function()
+                local entry = {
+                    id = "app.svc:worker",
+                    kind = "process.lua",
+                    meta = { parent = "root_parent", groups = { "admins" } },
+                    data = {
+                        imports = { helper = "local_helper", ext = "other:mod" },
+                        modules = { "http", "sql" },
+                        security = { policies = { "pol_a" }, token_store = "tok_store" },
+                        lifecycle = { depends_on = { "db_res" }, security = { groups = { "svc_grp" } } },
+                    },
+                }
+                local edges = materialize.extract_edges(entry)
+                local seen = {}
+                for _, e in ipairs(edges) do
+                    seen[e.edge_type .. ":" .. e.target_id] = true
+                end
+                test.is_true(seen["imports:app.svc:local_helper"])
+                test.is_true(seen["imports:other:mod"])
+                test.is_true(seen["uses:http"])
+                test.is_true(seen["uses:sql"])
+                test.is_true(seen["uses:app.svc:admins"])
+                test.is_true(seen["uses:app.svc:pol_a"])
+                test.is_true(seen["uses:app.svc:svc_grp"])
+                test.is_true(seen["references:app.svc:root_parent"])
+                test.is_true(seen["references:app.svc:tok_store"])
+                test.is_true(seen["references:app.svc:db_res"])
+            end)
         end)
 
         describe("format_entry_structured", function()

@@ -506,6 +506,68 @@ local function define_tests()
                 test.eq(#errs, 0)
             end)
         end)
+
+        describe("reconcile.entries_equal", function()
+            it("treats deeply identical entries as equal", function()
+                local a = {
+                    id = "ns:fn",
+                    kind = "function.lua",
+                    meta = { type = "api", tags = { "a", "b" } },
+                    data = { method = "handler", imports = { x = "ns:x" }, modules = { "http", "json" } },
+                }
+                local b = {
+                    id = "ns:fn",
+                    kind = "function.lua",
+                    meta = { type = "api", tags = { "a", "b" } },
+                    data = { method = "handler", imports = { x = "ns:x" }, modules = { "http", "json" } },
+                }
+                test.is_true(reconcile.entries_equal(a, b))
+            end)
+
+            it("detects differences in kind, meta, or nested data", function()
+                local base = {
+                    id = "ns:fn",
+                    kind = "function.lua",
+                    meta = { type = "api" },
+                    data = { imports = { x = "ns:x" } },
+                }
+                test.is_false(reconcile.entries_equal(base, {
+                    id = "ns:fn", kind = "library.lua", meta = { type = "api" }, data = { imports = { x = "ns:x" } },
+                }))
+                test.is_false(reconcile.entries_equal(base, {
+                    id = "ns:fn", kind = "function.lua", meta = { type = "tool" }, data = { imports = { x = "ns:x" } },
+                }))
+                test.is_false(reconcile.entries_equal(base, {
+                    id = "ns:fn", kind = "function.lua", meta = { type = "api" }, data = { imports = { x = "ns:y" } },
+                }))
+                test.is_false(reconcile.entries_equal(base, {
+                    id = "ns:fn", kind = "function.lua", meta = { type = "api" }, data = { imports = { x = "ns:x", y = "ns:y" } },
+                }))
+                test.is_false(reconcile.entries_equal(base, nil))
+            end)
+        end)
+
+        describe("sync.run from_version forwarding", function()
+            it("forwards from_version to dependency reconciliation", function()
+                local captured_from = nil
+                local out = sync.run({
+                    version = 15,
+                    from_version = 14,
+                    changeset = {
+                        { kind = "entry.create", entry = { id = "app.deps:foo", kind = "ns.dependency" } },
+                    },
+                }, {
+                    reconcile = {
+                        run = function(args)
+                            captured_from = args.from_version
+                            return { success = true, changes_made = true, version = 15 }, nil
+                        end,
+                    },
+                })
+                test.is_true(out.success)
+                test.eq(captured_from, 14)
+            end)
+        end)
     end)
 end
 
