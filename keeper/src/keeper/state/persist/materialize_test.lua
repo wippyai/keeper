@@ -153,6 +153,67 @@ local function define_tests()
                 test.is_true(result.definition:find("kind: template.set", 1, true) ~= nil)
                 test.is_true(result.definition:find("development_mode: true", 1, true) ~= nil)
             end)
+
+            it("bounds header_cache across ephemeral namespace churn", function()
+                materialize.clear_header_cache()
+                test.eq(materialize.header_cache_size(), 0)
+
+                local limit = materialize.HEADER_CACHE_MAX
+                test.is_true(limit > 0)
+
+                for i = 1, limit + 50 do
+                    local ns = "test.ephemeral.ns_" .. tostring(i)
+                    local result, err = materialize.entry({
+                        id = ns .. ":item",
+                        kind = "registry.entry",
+                        data = { v = i },
+                    })
+                    test.is_nil(err)
+                    test.not_nil(result)
+                    test.is_true(result.definition:find("namespace: " .. ns, 1, true) ~= nil)
+                    test.is_true(materialize.header_cache_size() <= limit)
+                end
+
+                test.eq(materialize.header_cache_size(), 50)
+                materialize.clear_header_cache()
+            end)
+        end)
+
+        describe("has_content", function()
+            it("returns true for entries with inline source or prompt content", function()
+                test.is_true(materialize.has_content(simple_entry()))
+                test.is_true(materialize.has_content(legacy_jet_page()))
+                test.is_true(materialize.has_content({
+                    id = "test.ns:agent",
+                    kind = "registry.entry",
+                    meta = { type = "agent.gen1" },
+                    data = { prompt = "You are helpful." },
+                }))
+            end)
+
+            it("returns false for file:// refs, empty sources, and non-content kinds", function()
+                test.is_false(materialize.has_content({
+                    id = "test.ns:file_ref",
+                    kind = "function.lua",
+                    data = { source = "file://file_ref.lua" },
+                }))
+                test.is_false(materialize.has_content({
+                    id = "test.ns:empty_src",
+                    kind = "function.lua",
+                    data = { source = "" },
+                }))
+                test.is_false(materialize.has_content({
+                    id = "test.ns:templates",
+                    kind = "template.set",
+                    data = { engine = { development_mode = true } },
+                }))
+                test.is_false(materialize.has_content({
+                    id = "test.ns:ep",
+                    kind = "http.endpoint",
+                    data = { method = "GET", path = "/ok" },
+                }))
+                test.is_false(materialize.has_content(nil))
+            end)
         end)
 
         describe("extract_edges", function()

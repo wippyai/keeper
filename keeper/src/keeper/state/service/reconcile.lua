@@ -86,6 +86,17 @@ function M.entries_equal(a, b)
 end
 local entries_equal = M.entries_equal
 
+function M.can_skip_unchanged(entry, prev_entry, state_entry)
+    if not prev_entry or not state_entry or state_entry.definition_hash == nil then
+        return false
+    end
+    if state_entry.content_hash == nil and materialize.has_content(entry) then
+        return false
+    end
+    return entries_equal(prev_entry, entry)
+end
+local can_skip_unchanged = M.can_skip_unchanged
+
 local function get_state_entries(db, branch)
     log:debug("Loading state entries", {branch = branch})
 
@@ -253,12 +264,9 @@ local function reconcile(args)
         registry_ids[entry.id] = true
 
         local state_entry = state_entries[entry.id]
-        if prev_by_id and state_entry and state_entry.definition_hash ~= nil then
-            local prev_entry = prev_by_id[entry.id]
-            if prev_entry and entries_equal(prev_entry, entry) then
-                stats.unchanged = stats.unchanged + 1
-                goto continue
-            end
+        if prev_by_id and can_skip_unchanged(entry, prev_by_id[entry.id], state_entry) then
+            stats.unchanged = stats.unchanged + 1
+            goto continue
         end
 
         local materialized, mat_err = materialize.entry(entry)
