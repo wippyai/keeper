@@ -10,6 +10,7 @@ local transitions_lib = require("transitions")
 local diff = require("diff")
 local notify = require("notify")
 local events_consts = require("events_consts")
+local mcp_consts = require("mcp_consts")
 local mcp_tokens = require("mcp_tokens")
 
 local log = logger:named("keeper.changeset.central")
@@ -358,7 +359,12 @@ local function janitor_sweep()
         end
     end
 
-    local pruned, prune_err = mcp_tokens.prune_stale({ limit = 200 })
+    local pruned, prune_err = mcp_tokens.prune_stale({
+        limit = 200,
+        is_live_session = function(token_hash, session_id)
+            return process.registry.lookup(mcp_consts.SSE_BROKER_NAME_PREFIX .. token_hash .. "." .. session_id) ~= nil
+        end,
+    })
     if prune_err then
         log:warn("janitor: mcp_tokens.prune_stale failed", { error = prune_err })
     elseif pruned and (pruned.orphaned_sessions > 0 or pruned.idle_sessions > 0 or pruned.retired_tokens > 0) then

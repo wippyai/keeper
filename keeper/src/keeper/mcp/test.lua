@@ -512,6 +512,15 @@ local function define_tests()
                 local orphan_hash = hash.sha256(orphan_raw)
 
                 local active_perm = create_token({ label = "prune-active-perm-" .. uuid.v4(), scopes = { "registry.read" } })
+                -- Drain any leftover stale rows from prior tests so we assert exact counts below.
+                local _, drain_err = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    token_audit_ttl_seconds = audit_ttl,
+                    limit = 500,
+                })
+                test.is_nil(drain_err)
+
                 local active_exp = create_token({ label = "prune-active-exp-" .. uuid.v4(), scopes = { "registry.read" }, expires_at = now + 3600 })
                 local rev_recent = create_token({ label = "prune-rev-recent-" .. uuid.v4(), scopes = { "registry.read" } })
                 local exp_recent = create_token({ label = "prune-exp-recent-" .. uuid.v4(), scopes = { "registry.read" }, expires_at = now - 10 })
@@ -597,9 +606,9 @@ local function define_tests()
                 })
                 test.is_nil(perr)
                 test.not_nil(res)
-                test.is_true(res.orphaned_sessions >= 8, "expected orphaned_sessions >= 8, got " .. tostring(res.orphaned_sessions))
-                test.is_true(res.idle_sessions >= 2, "expected idle_sessions >= 2, got " .. tostring(res.idle_sessions))
-                test.is_true(res.retired_tokens >= 3, "expected retired_tokens >= 3, got " .. tostring(res.retired_tokens))
+                test.eq(res.orphaned_sessions, 8, "expected exact orphaned_sessions == 8")
+                test.eq(res.idle_sessions, 2, "expected exact idle_sessions == 2")
+                test.eq(res.retired_tokens, 3, "expected exact retired_tokens == 3")
 
                 db = open_db()
                 -- Preserved tokens & rows
@@ -733,6 +742,15 @@ local function define_tests()
                 test.is_false(ok_c)
                 test.contains(tostring(err_c), "revoked")
 
+                -- Unknown/pruned token must also be refused so orphaned rows cannot be recreated
+                local ghost_tok = "kpr_ghost_" .. uuid.v4()
+                local ok_gt, err_gt = mcp_tokens.set_active_traits(ghost_tok, { "trait-orphan" })
+                test.is_false(ok_gt)
+                test.contains(tostring(err_gt), "token not found")
+                local ok_gc, err_gc = mcp_tokens.update_session_context(ghost_tok, sid, { overlay_branch = "ws/orphan" })
+                test.is_false(ok_gc)
+                test.contains(tostring(err_gc), "token not found")
+
                 local db = open_db()
                 local rows, qerr = sql.builder.select("COUNT(*) AS n")
                     :from("keeper_mcp_session_state")
@@ -741,6 +759,54 @@ local function define_tests()
                 db:release()
                 test.is_nil(qerr)
                 test.eq(tonumber(rows[1].n), 0, "revoked token must not gain resurrected session_state rows")
+            end)
+
+            it("prune_stale excludes sessions reported active by is_live_session", function()
+                local now = time.now():unix()
+                local session_ttl = 7 * 86400
+                local tok = create_token({
+                    label = "live-sse-keep-" .. uuid.v4(),
+                    scopes = { "registry.read" },
+                    access_mode = "any",
+                })
+                local h = hash.sha256(tok.token)
+                local sid_live = string.rep("e", 64)
+                test.is_true((mcp_tokens.update_session_context(tok.token, sid_live, { overlay_branch = "ws/sse" })))
+
+                local db = open_db()
+                local _, uerr = sql.builder.update("keeper_mcp_session_state")
+                    :set_map({ updated_at = now - session_ttl - 3600 })
+                    :where("token = ? AND session_id = ?", h, sid_live)
+                    :run_with(db):exec()
+                db:release()
+                test.is_nil(uerr)
+
+                local res_live, err_live = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    limit = 500,
+                    is_live_session = function(th, sid) return th == h and sid == sid_live end,
+                })
+                test.is_nil(err_live)
+                test.eq(res_live.idle_sessions, 0)
+                db = open_db()
+                local live_rows, live_qerr = sql.builder.select("overlay_branch")
+                    :from("keeper_mcp_session_state")
+                    :where("token = ? AND session_id = ?", h, sid_live)
+                    :run_with(db):query()
+                db:release()
+                test.is_nil(live_qerr)
+                test.eq(#live_rows, 1)
+                test.eq(live_rows[1].overlay_branch, "ws/sse")
+
+                local res_gone, err_gone = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    limit = 500,
+                    is_live_session = function() return false end,
+                })
+                test.is_nil(err_gone)
+                test.eq(res_gone.idle_sessions, 1)
             end)
 
             it("prune_stale chunks batched deletes across >100 rows cleanly", function()
@@ -2987,11 +3053,12 @@ local function define_tests()
                 -- Make session_b stale and confirm GET SSE stream attach refreshes its updated_at
                 local stale_ts = time.now():unix() - 7200
                 local db = open_db()
-                sql.builder.update("keeper_mcp_session_state")
+                local _, upd_err = sql.builder.update("keeper_mcp_session_state")
                     :set_map({ updated_at = stale_ts })
                     :where("token = ? AND session_id = ?", digest, session_b)
                     :run_with(db):exec()
                 db:release()
+                test.is_nil(upd_err, "setup UPDATE to make session_b stale must succeed")
 
                 local sse_res = get(session_b)
                 test.not_nil(sse_res.headers["X-SSE-Relay"])

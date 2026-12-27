@@ -12,7 +12,16 @@ local function define_tests()
     describe("MCP session context", function()
         local credentials = {}
         local function session(token, id)
-            token = token or uuid.v4()
+            if not token then
+                local created, cerr = tokens.create({
+                    label = "ctx-test-" .. uuid.v4(),
+                    identity = "root",
+                    scopes = { "mcp.root" },
+                    access_mode = "any",
+                })
+                test.is_nil(cerr)
+                token = created.token
+            end
             credentials[token] = true
             return { token = token, mcp_session_id = id or string.rep("a", 64) }
         end
@@ -37,6 +46,9 @@ local function define_tests()
                 local _, delete_err = sql.builder.delete("keeper_mcp_session_state")
                     :where("token = ?", digest):run_with(db):exec()
                 test.is_nil(delete_err)
+                local _, tok_del_err = sql.builder.delete("keeper_mcp_tokens")
+                    :where("token = ?", digest):run_with(db):exec()
+                test.is_nil(tok_del_err)
             end
             db:release()
         end)

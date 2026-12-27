@@ -241,6 +241,17 @@ local function rollback_tx(tx, context)
     end
 end
 
+local function affected_count(res)
+    if type(res) ~= "table" and type(res) ~= "userdata" then
+        return nil, "database exec returned invalid result metadata"
+    end
+    local n = tonumber(res.rows_affected)
+    if not n or n ~= n or n < 0 or math.floor(n) ~= n then
+        return nil, "database exec returned invalid rows_affected: " .. tostring(res.rows_affected)
+    end
+    return n, nil
+end
+
 -- Revoke by hashed identifier (as surfaced by tokens.list). Raw tokens are
 -- never recoverable from the DB, so the admin surface identifies rows by
 -- their hash.
@@ -270,7 +281,13 @@ function tokens.revoke(token_hash, revoked_by)
         db:release()
         return nil, "Revoke failed: " .. tostring(exec_err)
     end
-    if not result or tonumber(result.rows_affected or 0) == 0 then
+    local rev_affected, rev_count_err = affected_count(result)
+    if rev_count_err then
+        rollback_tx(tx, "revoke.rows_affected")
+        db:release()
+        return nil, "Revoke failed: " .. rev_count_err
+    end
+    if rev_affected == 0 then
         rollback_tx(tx, "revoke.not_found")
         db:release()
         return false, "token not found"
@@ -308,17 +325,6 @@ local function normalize_limit(value)
     return n
 end
 
-local function affected_count(res)
-    if type(res) ~= "table" then
-        return nil, "database exec returned invalid result metadata"
-    end
-    local n = tonumber(res.rows_affected)
-    if not n or n ~= n or n < 0 or math.floor(n) ~= n then
-        return nil, "database exec returned invalid rows_affected: " .. tostring(res.rows_affected)
-    end
-    return n, nil
-end
-
 local function touch_session_state_on_db(db, key, session_id, min_age, now)
     local res, exec_err = sql.builder.update("keeper_mcp_session_state")
         :set_map({ updated_at = now })
@@ -341,7 +347,7 @@ local function ensure_token_writable(tx, db, key, now)
     local rows, qerr = builder:run_with(tx):query()
     if qerr then return false, "Token state check failed: " .. tostring(qerr) end
     if not rows or #rows == 0 then
-        return true, nil
+        return false, "token not found"
     end
     local row = rows[1]
     if tonumber(row.revoked or 0) == 1 then
@@ -463,7 +469,8 @@ function tokens.prune_stale(opts)
         return nil, "Prune orphaned sessions delete failed: " .. tostring(orphan_del_err)
     end
 
-    -- Step B: idle transport sessions only (never touch session_id = '' trait rows).
+    -- Step B: idle transport sessions only (never touch session_id = '' trait rows,
+    -- and never prune a session with a live SSE broker when is_live_session is provided).
     local idle_rows, idle_err = sql.builder.select("token", "session_id")
         :from("keeper_mcp_session_state")
         :where("session_id <> '' AND updated_at <= ?", session_cutoff)
@@ -476,9 +483,17 @@ function tokens.prune_stale(opts)
         return nil, "Prune idle sessions query failed: " .. tostring(idle_err)
     end
 
+    local idle_candidates = {}
+    local is_live = type(opts.is_live_session) == "function" and opts.is_live_session or nil
+    for _, row in ipairs(idle_rows or {}) do
+        if not is_live or not is_live(row.token, row.session_id) then
+            table.insert(idle_candidates, row)
+        end
+    end
+
     local idle_sessions, idle_del_err = delete_session_batch(
         db,
-        idle_rows or {},
+        idle_candidates,
         "session_id <> '' AND updated_at <= ?",
         { session_cutoff }
     )

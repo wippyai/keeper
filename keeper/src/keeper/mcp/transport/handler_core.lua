@@ -386,6 +386,17 @@ local function terminate_session(req, res, session, runtime)
         res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
         return
     end
+    -- Second sweep after broker teardown removes any state written by a request
+    -- that was already in flight between the pre-teardown delete and unregister.
+    if session and session.token and session.token ~= "" then
+        local _, post_err = mcp_tokens.delete_session_state(session.token, session_id)
+        if post_err then
+            log:warn("failed post-terminate MCP session state sweep", {
+                session_id = session_id,
+                error = tostring(post_err),
+            })
+        end
+    end
     res:set_status(204)
 end
 
