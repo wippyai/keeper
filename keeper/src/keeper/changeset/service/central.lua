@@ -10,6 +10,7 @@ local transitions_lib = require("transitions")
 local diff = require("diff")
 local notify = require("notify")
 local events_consts = require("events_consts")
+local mcp_tokens = require("mcp_tokens")
 
 local log = logger:named("keeper.changeset.central")
 
@@ -347,16 +348,22 @@ local function janitor_sweep()
     local ttl_dur, parse_err = time.parse_duration(consts.JANITOR.STALE_TTL)
     if parse_err or not ttl_dur then
         log:warn("janitor: bad STALE_TTL", { value = consts.JANITOR.STALE_TTL, error = tostring(parse_err) })
-        return
+    else
+        local stale, list_err = repo.list_stale_changesets(ttl_dur:seconds(), consts.JANITOR.BATCH_LIMIT)
+        if list_err then
+            log:warn("janitor: list_stale_changesets failed", { error = list_err })
+        elseif stale and #stale > 0 then
+            log:info("janitor: dropping stale changesets", { count = #stale, ttl = consts.JANITOR.STALE_TTL })
+            janitor_drop_list(stale, consts.JANITOR.STALE_REASON)
+        end
     end
-    local stale, list_err = repo.list_stale_changesets(ttl_dur:seconds(), consts.JANITOR.BATCH_LIMIT)
-    if list_err then
-        log:warn("janitor: list_stale_changesets failed", { error = list_err })
-        return
+
+    local pruned, prune_err = mcp_tokens.prune_stale({ limit = 200 })
+    if prune_err then
+        log:warn("janitor: mcp_tokens.prune_stale failed", { error = prune_err })
+    elseif pruned and (pruned.orphaned_sessions > 0 or pruned.idle_sessions > 0 or pruned.retired_tokens > 0) then
+        log:info("janitor: pruned stale MCP state", pruned)
     end
-    if not stale or #stale == 0 then return end
-    log:info("janitor: dropping stale changesets", { count = #stale, ttl = consts.JANITOR.STALE_TTL })
-    janitor_drop_list(stale, consts.JANITOR.STALE_REASON)
 end
 
 -- Central dispatcher. Handler table lookup is cheaper than a chain of ifs and

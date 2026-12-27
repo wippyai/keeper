@@ -12,6 +12,7 @@
 
 local http = require("http")
 local json = require("json")
+local logger = require("logger")
 
 local auth = require("mcp_auth")
 local authorize = require("mcp_authorize")
@@ -19,9 +20,12 @@ local consts = require("mcp_consts")
 local sessions = require("mcp_sessions")
 local dispatch = require("mcp_dispatch")
 local mcp_traits = require("mcp_traits")
+local mcp_tokens = require("mcp_tokens")
 local surface = require("mcp_surface")
 local meta = require("mcp_meta")
 local validate = require("mcp_validate")
+
+local log = logger:named("keeper.mcp.transport")
 
 local META_SCHEMAS = {}
 for _, m in ipairs(surface.META_TOOLS) do
@@ -284,6 +288,15 @@ local function bind_session(req, res, method, session, msg_id, runtime, identity
         res:write_json(jsonrpc_error(msg_id, -32000, "MCP session not found"))
         return false
     end
+    if session and session.token and session.token ~= "" then
+        local _, state_touch_err = mcp_tokens.touch_session_state(session.token, session_id)
+        if state_touch_err then
+            log:warn("failed to touch MCP session state", {
+                session_id = session_id,
+                error = tostring(state_touch_err),
+            })
+        end
+    end
     session.mcp_session_id = session_id
     return true
 end
@@ -354,6 +367,15 @@ local function terminate_session(req, res, session, runtime)
         res:set_status(http.STATUS.NOT_FOUND)
         res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
         return
+    end
+    if session and session.token and session.token ~= "" then
+        local _, cleanup_err = mcp_tokens.delete_session_state(session.token, session_id)
+        if cleanup_err then
+            log:warn("failed to delete MCP session state on terminate", {
+                session_id = session_id,
+                error = tostring(cleanup_err),
+            })
+        end
     end
     res:set_status(204)
 end

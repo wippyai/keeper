@@ -48,6 +48,7 @@ entries:
     modules:
       - hash
       - sql
+      - time
       - uuid
       - registry
       - env
