@@ -231,6 +231,28 @@ local function execute_changeset(changeset, options, request_id, user_id, reg)
         }
     end
 
+    if options and options.expected_version ~= nil then
+        local expected_version = tonumber(options.expected_version)
+        if not expected_version or math.floor(expected_version) ~= expected_version then
+            return failed_result("expected_version must be an integer", "expected_version must be an integer", request_id, user_id, {
+                details = { code = "BAD_REQUEST" },
+            })
+        end
+        local snap_ver = type(snapshot.version) == "function" and snapshot:version() or nil
+        local current_version = snap_ver and tonumber(snap_ver:id()) or nil
+        if current_version == nil or current_version ~= expected_version then
+            local msg = "registry version moved from " .. tostring(expected_version)
+                .. " to " .. tostring(current_version) .. " since the plan was computed"
+            return failed_result(msg, msg, request_id, user_id, {
+                details = {
+                    code = plan_guard.CODE,
+                    expected_version = expected_version,
+                    current_version = current_version,
+                },
+            })
+        end
+    end
+
     local changes = snapshot:changes()
     if not changes then
         log:error("Failed to get changes object", {
@@ -588,6 +610,7 @@ local function run(args, overrides)
                     })
             end
             changeset = version_changeset
+            result.is_version_operation = true
         end
 
     else

@@ -205,7 +205,6 @@ function intentRequest(): InstallPayload {
     component: props.component.trim(),
     version: version.value.trim() || undefined,
     namespace: namespacePayload(),
-    run_migrations: runMigrations.value,
     migration_policy: runMigrations.value ? 'up' : 'none',
     parameters: intentEntries(parameterEdits.value),
     requirement_bindings: intentEntries(bindingEdits.value),

@@ -635,6 +635,108 @@ local function define_tests()
             if not ok then error(run_err) end
         end)
     end)
+
+    describe("State orchestrator live code upgrades", function()
+        test.after_each(restore)
+
+        it("opts into upgradable, drains active workers on OUTDATED, and upgrades in place", function()
+            local inbox = { case_receive = function(self) return self end }
+            local events = { case_receive = function(self) return self end }
+            local set_opts_arg = nil
+            local upgraded = false
+            local spawned = {}
+            local step_idx = 0
+            local version = registry.current_version():id()
+
+            mock("process.set_options", function(opts)
+                set_opts_arg = opts
+                return true
+            end)
+            mock("process.pid", function() return "orchestrator-upgrade-test" end)
+            mock("process.registry", { register = function() return true end })
+            mock("process.inbox", function() return inbox end)
+            mock("process.events", function() return events end)
+            mock("process.spawn_monitored", function(id, host, args)
+                local pid = "worker-" .. tostring(#spawned + 1)
+                spawned[#spawned + 1] = { id = id, pid = pid, args = args }
+                return pid
+            end)
+            mock("process.send", function() return true end)
+            mock("process.terminate", function() return true end)
+            mock("process.upgrade", function()
+                upgraded = true
+                return { status = "upgraded" }
+            end)
+            mock("channel.select", function()
+                step_idx = step_idx + 1
+                if step_idx == 1 then
+                    return { channel = events, value = { kind = process.event.OUTDATED } }
+                elseif step_idx == 2 then
+                    test.is_false(upgraded, "must drain active worker before calling process.upgrade()")
+                    return { channel = events, value = {
+                        kind = process.event.EXIT,
+                        from = spawned[1].pid,
+                        result = { value = { success = true, version = version } },
+                    } }
+                end
+                return { channel = events, value = { kind = process.event.CANCEL } }
+            end)
+
+            local result = orchestrator.run()
+            test.not_nil(set_opts_arg)
+            test.is_true(set_opts_arg.upgradable)
+            test.is_true(upgraded)
+            test.eq(result.status, "upgraded")
+        end)
+
+        it("forces reconciliation on a version gap and fails superseded waiters after rollback", function()
+            local version = registry.current_version():id()
+            local _, spawned, sent = run_steps({
+                function() return { worker = 1, result = { success = true, version = version } } end,
+                -- Version gap: version -> version + 2 must spawn reconciliation instead of incremental sync.
+                function() return change(version + 2) end,
+                function() return { worker = 2, result = { success = true, version = version + 2 } } end,
+            })
+            test.eq(#spawned, 2)
+            test.eq(spawned[2].id, "keeper.state.service:reconcile")
+
+            -- A waiter handed over across an upgrade for a version higher than current registry fails cleanly instead of looping.
+            local inbox = { case_receive = function(self) return self end }
+            local events = { case_receive = function(self) return self end }
+            local replies = {}
+            local workers = {}
+            local idx = 0
+            mock("process.pid", function() return "orchestrator-rollback-test" end)
+            mock("process.registry", { register = function() return true end })
+            mock("process.inbox", function() return inbox end)
+            mock("process.events", function() return events end)
+            mock("process.spawn_monitored", function(id)
+                local pid = "w-" .. tostring(#workers + 1)
+                workers[#workers + 1] = { id = id, pid = pid }
+                return pid
+            end)
+            mock("process.send", function(to, topic, body)
+                replies[#replies + 1] = { to = to, topic = topic, body = body }
+                return true
+            end)
+            mock("process.terminate", function() return true end)
+            mock("channel.select", function()
+                idx = idx + 1
+                if idx == 1 then
+                    return { channel = events, value = {
+                        kind = process.event.EXIT, from = workers[1].pid,
+                        result = { value = { success = true, version = version } },
+                    } }
+                end
+                return { channel = events, value = { kind = process.event.CANCEL } }
+            end)
+            orchestrator.run({ waiters = { { from = "reader", respond_to = "wait.rolledback", version = version + 5 } } })
+            restore()
+            test.eq(#workers, 1, "must not respawn reconciliation in an endless loop")
+            test.eq(#replies, 1)
+            test.is_false(replies[1].body.success)
+        end)
+    end)
 end
 
 local run = test.run_cases(define_tests)

@@ -15,6 +15,7 @@ local ownership = require("ownership")
 local bootloader = require("bootloader")
 local bootloader_registry = require("bootloader_registry")
 local consumer_uses = require("consumer_uses")
+local plan_cache = require("plan_cache")
 local plan_guard = require("plan_guard")
 local supervised_services = require("supervised_services")
 
@@ -38,6 +39,7 @@ type ServiceDeps = {
     bootloader: unknown?,
     bootloader_registry: unknown?,
     services: unknown?,
+    plan_cache: unknown?,
 }
 
 type HubService = {
@@ -55,6 +57,7 @@ type HubService = {
     bootloader: unknown,
     bootloader_registry: unknown,
     services: unknown,
+    plan_cache: unknown?,
     list_dependencies: (HubService, unknown) -> (unknown, unknown?),
     list_migrations: (HubService, unknown) -> (unknown, unknown?),
     plan_install: (HubService, unknown) -> (unknown, unknown?, unknown?),
@@ -270,6 +273,9 @@ function M.new(deps: ServiceDeps?)
         bootloader = deps.bootloader or bootloader,
         bootloader_registry = deps.bootloader_registry or bootloader_registry,
         services = deps.services or supervised_services,
+        -- Use the live store-backed plan cache only with the default live registry
+        -- (or an explicitly injected cache), preventing cross-test bleed in mocked suites.
+        plan_cache = deps.plan_cache or (deps.registry == nil and plan_cache or nil),
     }, Service) :: HubService
 end
 
@@ -959,6 +965,9 @@ function Service:publish_dependency_changeset(args)
     if args.expected_resolution ~= nil then
         publish_options.expected_resolution = args.expected_resolution
     end
+    if args.expected_version ~= nil then
+        publish_options.expected_version = args.expected_version
+    end
     local result, publish_err = self.governance.publish(changeset, publish_options)
     if publish_err then
         local code = err_code_of(publish_err)
@@ -1127,12 +1136,14 @@ function Service:install_batch(args, opts, confirmed_resolution)
         return nil, err("BAD_REQUEST", "dependencies must be a non-empty array")
     end
 
-    local batch, batch_err = self:plan_install(args)
+    local batch, batch_err, _, cached_version = self:plan_for_install(args)
     if not batch then return nil, batch_err end
-    return self:apply_install_batch(args, opts, batch, nil, confirmed_resolution)
+    return self:apply_install_batch(args, opts, batch, nil, confirmed_resolution, cached_version)
 end
 
-function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_resolution)
+function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_resolution, expected_version)
+    local _, policy_err = planner.validate_migration_policy(args)
+    if policy_err then return nil, policy_err end
     local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, batch.native_plan)
     if expected_err then return nil, expected_err end
     -- A deployment-root update can carry forward configured child roots.
@@ -1149,9 +1160,6 @@ function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_r
         local item_args = shallow_copy(item)
         if item_args.migration_policy == nil and args.migration_policy ~= nil then
             item_args.migration_policy = args.migration_policy
-        end
-        if item_args.run_migrations == nil and args.run_migrations ~= nil then
-            item_args.run_migrations = args.run_migrations
         end
         local item_prepared, item_err = self:prepare_install(item_args, batch.plans[index])
         if not item_prepared then return nil, batch_item_error(index, item_err) end
@@ -1229,6 +1237,7 @@ function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_r
                     entries = entries,
                     create_only = create_only,
                     expected_resolution = expected_resolution,
+                    expected_version = expected_version,
                     message = "hub install " .. tostring(#entries) .. " dependencies",
                     baseline_version = baseline_version,
                 },
@@ -1586,16 +1595,74 @@ function Service:restore_registry_version(version, reason)
     return result or { version = version }, nil
 end
 
+function Service:live_registry_version()
+    local reader = type(self.registry) == "table" and self.registry.current_version or nil
+    if type(reader) ~= "function" then
+        return nil, err("UNAVAILABLE", "registry.current_version unavailable")
+    end
+    local ver, ver_err = reader()
+    if ver_err or not ver then
+        return nil, err("UNAVAILABLE", "failed to read current registry version: " .. tostring(ver_err or "unavailable"))
+    end
+    local raw = (type(ver) == "table" or type(ver) == "userdata") and type(ver.id) == "function" and ver:id() or ver
+    local id = tonumber(raw)
+    if not id then
+        return nil, err("INTERNAL", "registry.current_version returned a non-numeric version")
+    end
+    return id, nil
+end
+
 function Service:plan_install(args)
+    local cache = self.plan_cache
+    local before_version, before_err = self:live_registry_version()
+    if before_err then return nil, before_err end
     local p = self.planner
+    local result, plan_err, deployment
     if type(p) == "table" and p.new then
         local instance = p.new({ registry = self.registry })
-        return instance:plan_install(args)
+        result, plan_err, deployment = instance:plan_install(args)
+    elseif type(p) == "table" and p.plan_install then
+        result, plan_err, deployment = p.plan_install(args)
+    else
+        return nil, err("INTERNAL", "hub install planner unavailable")
     end
-    if type(p) == "table" and p.plan_install then
-        return p.plan_install(args)
+    if not result then return nil, plan_err end
+    local after_version, after_err = self:live_registry_version()
+    if after_err then return nil, after_err end
+    local planned_version = nil
+    if before_version ~= nil or after_version ~= nil then
+        if before_version == nil or after_version == nil or after_version ~= before_version then
+            return nil, err("PLAN_OUTDATED",
+                "registry version moved from " .. tostring(before_version)
+                    .. " to " .. tostring(after_version) .. " while planning", {
+                    expected_version = before_version,
+                    current_version = after_version,
+                })
+        end
+        planned_version = before_version
+        if cache then
+            local has_id = type(result.install_payload) == "table" and type(result.install_payload.plan_id) == "string"
+            if not has_id then
+                cache.put(before_version, result, deployment)
+            end
+        end
     end
-    return nil, err("INTERNAL", "hub install planner unavailable")
+    return result, nil, deployment, planned_version
+end
+
+function Service:plan_for_install(args)
+    local cache = self.plan_cache
+    if cache then
+        local version, ver_err = self:live_registry_version()
+        if ver_err then return nil, ver_err end
+        if version ~= nil then
+            local cached_plan, cached_batch = cache.get(version, args)
+            if cached_plan then
+                return cached_plan, nil, cached_batch, version
+            end
+        end
+    end
+    return self:plan_install(args)
 end
 
 -- Resolves the dependency closure of every deployment root except dep from
@@ -1749,6 +1816,7 @@ function Service:install_step_dispatch(opts)
                 entries = step.data.entries,
                 create_only = step.data.create_only,
                 expected_resolution = step.data.expected_resolution,
+                expected_version = step.data.expected_version,
                 actor_id = opts.actor_id,
                 message = step.data.message,
             })
@@ -1830,13 +1898,16 @@ function Service:install(args, opts)
     local confirmed_resolution, confirmed_err = plan_guard.parse_option(args.planned_resolution)
     if confirmed_err then return nil, confirmed_err end
 
+    local _, policy_err = planner.validate_migration_policy(args)
+    if policy_err then return nil, policy_err end
+
     if args.dependencies ~= nil then
         return self:install_batch(args, opts, confirmed_resolution)
     end
 
-    local plan, plan_err, deployment = self:plan_install(args)
+    local plan, plan_err, deployment, cached_version = self:plan_for_install(args)
     if not plan then return nil, plan_err end
-    if deployment then return self:apply_install_batch(args, opts, deployment, plan, confirmed_resolution) end
+    if deployment then return self:apply_install_batch(args, opts, deployment, plan, confirmed_resolution, cached_version) end
     local expected_resolution, expected_err = expected_resolution_for(confirmed_resolution, plan.native_plan)
     if expected_err then return nil, expected_err end
     local prepared, prepare_err = self:prepare_install(args, plan)
@@ -1851,15 +1922,13 @@ function Service:install(args, opts)
         table.insert(planned_changeset, op)
     end
 
+    local policy = planned.migration_policy or planner.migration_policy_for(args)
     local payload = {
         dependency = M.dependency_summary(entry),
         patches = prepared.patches,
-        migration_policy = planned.migration_policy or (args.run_migrations == true and "up" or "none"),
+        migration_policy = policy,
         plan = plan,
     }
-
-    local policy = planned.migration_policy
-    if args.run_migrations == true then policy = "up" end
 
     -- The ordered install steps. governance_apply is the one atomic publish;
     -- migrations_up appears only when it has work to do; the changed modules'
@@ -1880,6 +1949,7 @@ function Service:install(args, opts)
                     entries = prepared.entries,
                     create_only = prepared.create_only,
                     expected_resolution = expected_resolution,
+                    expected_version = cached_version,
                     message = "hub install " .. entry.id .. " " .. entry.data.component .. " " .. entry.data.version,
                     baseline_version = baseline_version,
                 },

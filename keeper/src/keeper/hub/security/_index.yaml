@@ -108,3 +108,18 @@ entries:
         - system.read
         - events.subscribe
       effect: allow
+
+  - name: admin_plan_cache
+    kind: security.policy
+    meta:
+      comment: Allow Hub install planning and installation workers to read and write the bounded in-memory plan cache.
+    groups: []
+    policy:
+      resources:
+        - keeper.hub:plan_cache
+      actions:
+        - store.get
+        - store.key.get
+        - store.key.set
+        - store.key.delete
+      effect: allow
