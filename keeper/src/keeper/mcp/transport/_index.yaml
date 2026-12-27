@@ -64,6 +64,7 @@ entries:
       - channel
       - http
       - json
+      - logger
       - process
       - time
     imports:
@@ -74,6 +75,7 @@ entries:
       mcp_dispatch: keeper.mcp.transport:dispatch
       mcp_meta: keeper.mcp.surface:meta
       mcp_surface: keeper.mcp.surface:surface
+      mcp_tokens: keeper.mcp.auth:tokens
       mcp_traits: keeper.mcp.surface:traits
       mcp_validate: keeper.mcp.surface:validate
 

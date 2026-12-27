@@ -23,6 +23,7 @@ entries:
       transitions: keeper.changeset.service:transitions
       notify: keeper.events:notify
       events_consts: keeper.events:consts
+      mcp_tokens: keeper.mcp.auth:tokens
     method: run
     
   # keeper.changeset.service:central.service
