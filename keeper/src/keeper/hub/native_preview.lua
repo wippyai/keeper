@@ -4,7 +4,7 @@
 local M = {}
 
 type Refusal = {error: error}
-type Attempt = () -> (any?, any?, Refusal?)
+type Attempt = () -> (any?, any?, Refusal?, any?)
 
 function M.refusal(err: any, snapshot: any): Refusal?
     if type(err) ~= "userdata" or not errors.is(err, errors.CONFLICT) or err:retryable() ~= true then return nil end
@@ -17,14 +17,14 @@ function M.refusal(err: any, snapshot: any): Refusal?
     return {error = err}
 end
 
-function M.run(attempt: Attempt): (any?, any?)
-    local result, err, refused = attempt()
+function M.run(attempt: Attempt): (any?, any?, any?)
+    local result, err, refused, extra = attempt()
     if err and refused and refused.error == err then
         -- Only the native refusal recorded by this attempt permits recovery.
         -- A second error is returned unchanged; only read-only planning enters here.
-        result, err = attempt()
+        result, err, _, extra = attempt()
     end
-    return result, err
+    return result, err, extra
 end
 
 return M

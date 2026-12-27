@@ -103,7 +103,7 @@ local function define_tests()
             test.eq(#result.plans, 1)
             local attempts, plans = counts()
             test.eq(attempts, 2)
-            test.eq(plans, 3, "the recovered batch includes its final native preview")
+            test.eq(plans, 2, "the recovered batch completes in one native preview")
             test.eq(assert(registry.get("defaults.fixture:resolved")).data.value, "default-members")
         end)
 

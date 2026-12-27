@@ -18,7 +18,6 @@ describe('hub API', () => {
       component: 'wippy/dummy',
       version: '0.1.2',
       namespace: 'app.plugins',
-      run_migrations: true,
       migration_policy: 'up',
       parameters: [{ name: 'wippy.dummy:router', value: 'customer.web:public' }],
     }

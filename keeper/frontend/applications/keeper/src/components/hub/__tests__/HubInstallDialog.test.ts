@@ -327,7 +327,7 @@ describe('Hub install Fill gaps review', () => {
     await wrapper.find('input[type="checkbox"]').setValue(false)
     await flushPromises()
     expect(api.post).toHaveBeenLastCalledWith('/api/v1/keeper/hub/dependencies/plan', expect.objectContaining({
-      run_migrations: false, migration_policy: 'none',
+      migration_policy: 'none',
     }))
     wrapper.unmount()
   })

@@ -61,9 +61,9 @@ local function define_tests()
                     test.is_nil(err, tostring(err))
                     test.eq(result.applicable, supplied)
                     if batch then
-                        test.is_true(previews <= 3, "binding preflight must remain bounded")
+                        test.is_true(previews <= 2, "binding preflight must remain bounded")
                         if mode == "parameters" then
-                            test.eq(previews, 2, "complete batches keep their existing native planning cost")
+                            test.eq(previews, 1, "complete batches run one native preview")
                         end
                     end
                     local plan = batch and result.plans[1] or result

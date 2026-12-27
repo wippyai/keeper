@@ -21,6 +21,7 @@ local sql = require("sql")
 local store = require("store")
 local gov_consts = require("gov_consts")
 local consumer_uses = require("consumer_uses")
+local plan_cache = require("plan_cache")
 local plan_guard = require("plan_guard")
 local time = require("time")
 
@@ -1036,13 +1037,11 @@ local function define_tests()
         describe("install migration policy", function()
             it("runs migrations by default so installed code never outruns its schema", function()
                 test.eq(planner.migration_policy_for({}), "up")
-                test.eq(planner.migration_policy_for({ run_migrations = true }), "up")
+                test.eq(planner.migration_policy_for({ migration_policy = "up" }), "up")
             end)
 
-            it("honors an explicit policy and an explicit opt-out", function()
+            it("honors an explicit migration_policy opt-out", function()
                 test.eq(planner.migration_policy_for({ migration_policy = "none" }), "none")
-                test.eq(planner.migration_policy_for({ migration_policy = "up", run_migrations = false }), "up")
-                test.eq(planner.migration_policy_for({ run_migrations = false }), "none")
             end)
         end)
 
@@ -4406,7 +4405,7 @@ local function define_tests()
                 local plan, err = svc:plan_install({
                     component = "acme/app",
                     version = "v1.0.0",
-                    run_migrations = true,
+                    migration_policy = "up",
                 })
 
                 test.is_nil(err)
@@ -7863,7 +7862,7 @@ local function define_tests()
             it("dry-runs a single application upgrade with every retained patch and no publish", function()
                 local _, svc, gov = deployment_upgrade_fixture()
                 local result, install_err = svc:install({
-                    component = app, version = ">=2.0.0", run_migrations = false, dry_run = true,
+                    component = app, version = ">=2.0.0", migration_policy = "none", dry_run = true,
                 })
                 test.is_nil(install_err)
                 test.eq(result.dependency.component, app)
@@ -8165,9 +8164,231 @@ local function define_tests()
                     test.not_nil(result)
                     test.eq(#result.plans, 2)
                     test.eq(result.native_plan.digest, "whole-batch")
-                    test.eq(#calls, 2, "native previews do not grow with the number of batch items")
-                    test.eq(snapshots, 3, "non-application batches reuse the existing ownership snapshot")
+                    test.eq(#calls, 1, "complete batches run one native resolution")
+                    test.eq(snapshots, 2, "non-application batches reuse the existing ownership snapshot")
                 end
+            end)
+
+            it("runs one native preview and zero Hub HTTP calls for unchanged installed modules while still checking consumer uses", function()
+                local unchanged_entries = {
+                    { id = "acme.unchanged:def", kind = "ns.definition", registry = { owner = "acme/unchanged" },
+                      provenance = { module = "acme/unchanged", version = "1.0.0" }, data = {} },
+                    { id = "acme.unchanged:lib", kind = "library.lua", registry = { owner = "acme/unchanged" },
+                      provenance = { module = "acme/unchanged", version = "1.0.0" }, data = { source = "return {}" } },
+                }
+                local updated_entry = { id = "acme.root:dep_unchanged", kind = "ns.dependency",
+                    registry = { owner = "acme/root" },
+                    provenance = { module = "acme/root", version = "2.0.0" },
+                    data = { component = "acme/unchanged", version = ">=1.0.0" } }
+                local previews, graph_calls, unchanged_list_calls, unchanged_get_calls = 0, 0, 0, 0
+                local state = {
+                    version = 25,
+                    modules = {
+                        { name = "acme/root", version = "1.0.0" },
+                        { name = "acme/unchanged", version = "1.0.0" },
+                    },
+                    plan = function()
+                        previews = previews + 1
+                        return {
+                            digest = "unchanged-fast-path",
+                            resolution = { modules = {
+                                { name = "acme/root", version = "2.0.0" },
+                                { name = "acme/unchanged", version = "1.0.0" },
+                            } },
+                            changes = { { op = "create", entry = updated_entry } },
+                        }, nil
+                    end,
+                }
+                local catalog = fake_catalog({
+                    ["acme/root"] = { { version = "2.0.0", dependencies = {
+                        { org = "acme", name = "unchanged", version = ">=1.0.0" },
+                    } } },
+                    ["acme/unchanged"] = { { version = "1.0.0" } },
+                })
+                local orig_list, orig_get = catalog.versions.list, catalog.versions.get
+                catalog.versions.list = function(comp)
+                    if comp == "acme/unchanged" then unchanged_list_calls = unchanged_list_calls + 1 end
+                    return orig_list(comp)
+                end
+                catalog.versions.get = function(comp, ref)
+                    if comp == "acme/unchanged" then unchanged_get_calls = unchanged_get_calls + 1 end
+                    return orig_get(comp, ref)
+                end
+                local pl = planner.new({ registry = fake_registry(unchanged_entries, nil, state), catalog = catalog }) :: any
+                local orig_resolve = pl.resolve_install_graph
+                pl.resolve_install_graph = function(self, ...)
+                    graph_calls = graph_calls + 1
+                    return orig_resolve(self, ...)
+                end
+
+                local result, plan_err = pl:plan_install({ dependencies = {
+                    { component = "acme/root", version = ">=2.0.0" },
+                } })
+                test.is_nil(plan_err)
+                test.is_true(result.applicable)
+                test.eq(previews, 1, "complete batch must run exactly one native preview")
+                test.eq(graph_calls, 1, "batch root must not resolve install graph twice")
+                test.eq(unchanged_list_calls, 0, "unchanged module must not query Hub versions.list")
+                test.eq(unchanged_get_calls, 0, "unchanged module must not query Hub versions.get")
+                test.eq(#result.plans[1].graph, 2)
+
+                -- Skipping the redundant second preview must still run consumer_uses.check.
+                local broken_state = {
+                    version = 25,
+                    modules = {
+                        { name = "acme/provider", version = "1.0.0" },
+                        { name = "acme/consumer", version = "1.0.0" },
+                    },
+                    plan = function()
+                        return {
+                            digest = "broken-uses",
+                            resolution = { modules = {
+                                { name = "acme/provider", version = "2.0.0" },
+                                { name = "acme/consumer", version = "1.0.0" },
+                            } },
+                            changes = {
+                                { op = "delete", entry = {
+                                    id = "acme.provider:api", kind = "function.lua",
+                                    registry = { owner = "acme/provider" },
+                                    data = { source = "return {}" },
+                                } },
+                            },
+                        }, nil
+                    end,
+                }
+                local broken_entries = {
+                    { id = "acme.provider:api", kind = "function.lua",
+                      provenance = { module = "acme/provider", version = "1.0.0" },
+                      data = { source = "return {}" } },
+                    { id = "acme.consumer:fn", kind = "function.lua",
+                      provenance = { module = "acme/consumer", version = "1.0.0" },
+                      meta = { uses = { { ["function"] = "acme.provider:api" } } },
+                      data = { source = "return {}" } },
+                }
+                local broken_pl = planner.new({
+                    registry = fake_registry(broken_entries, nil, broken_state),
+                    catalog = fake_catalog({ ["acme/provider"] = { { version = "2.0.0" } } }),
+                }) :: any
+                local blocked, blocked_err = broken_pl:plan_install({ dependencies = {
+                    { component = "acme/provider", version = ">=2.0.0" },
+                } })
+                test.is_nil(blocked)
+                test.not_nil(blocked_err)
+                test.eq(err_code(blocked_err), consumer_uses.CODE)
+            end)
+
+            it("reuses a real store-backed plan_id cache on install and enforces drift, version, policy, and payload guards", function()
+                -- Canonicalization must distinguish maps from arrays of pairs.
+                test.is_true(
+                    plan_cache.payload_digest({ component = "a/b", parameters = { { name = "x", value = { a = 1 } } } })
+                    ~= plan_cache.payload_digest({ component = "a/b", parameters = { { name = "x", value = { { "a", 1 } } } } }),
+                    "map and array-of-pairs payload digests must never collide"
+                )
+
+                -- Invalid migration_policy (including empty string) and removed run_migrations=false fail closed.
+                local _, bad_policy_err = planner.validate_migration_policy({ migration_policy = "down" })
+                test.eq(err_code(bad_policy_err), "BAD_REQUEST")
+                local _, empty_policy_err = planner.validate_migration_policy({ migration_policy = "" })
+                test.eq(err_code(empty_policy_err), "BAD_REQUEST")
+                local _, legacy_opt_out_err = planner.validate_migration_policy({ run_migrations = false })
+                test.eq(err_code(legacy_opt_out_err), "BAD_REQUEST")
+
+                local reg_state = {
+                    version = 50,
+                    plan = function()
+                        return {
+                            digest = "cached-digest",
+                            resolution = { modules = { { name = "acme/tool", version = "2.0.0" } } },
+                            changes = {},
+                        }, nil
+                    end,
+                }
+                local entries = {}
+                local reg = fake_registry(entries, nil, reg_state)
+                local gov_state = { current_version = 50 }
+                local gov = applying_governance(gov_state, entries, reg_state, function(current)
+                    install_modules(current, { ["acme/tool"] = "2.0.0" })
+                end)
+                local pl = planner.new({
+                    registry = reg,
+                    catalog = fake_catalog({ ["acme/tool"] = { { version = "2.0.0" } } }),
+                }) :: any
+                local plan_calls = 0
+                local svc = hub.new({
+                    registry = reg,
+                    governance = gov,
+                    plan_cache = plan_cache,
+                    planner = {
+                        plan_install = function(a)
+                            plan_calls = plan_calls + 1
+                            return pl:plan_install(a)
+                        end,
+                    },
+                    uuid = fake_uuid(),
+                    process = fake_process({}),
+                    bootloader_registry = { find = function() return {}, nil end },
+                }) :: any
+
+                local planned, plan_err = svc:plan_install({
+                    dependencies = { { component = "acme/tool", version = ">=2.0.0" } },
+                    migration_policy = "none",
+                })
+                test.is_nil(plan_err)
+                test.eq(plan_calls, 1)
+                local plan_id = planned.install_payload.plan_id
+                test.is_true(type(plan_id) == "string" and #plan_id > 0, "real plan_cache.put must return and attach plan_id")
+
+                -- Follow-up install with verbatim install_payload reuses cached plan (0 extra planner calls).
+                local dry_out, dry_err = svc:install(deep_copy({
+                    dependencies = planned.install_payload.dependencies,
+                    migration_policy = planned.install_payload.migration_policy,
+                    planned_resolution = planned.install_payload.planned_resolution,
+                    plan_id = plan_id,
+                    dry_run = true,
+                }))
+                test.is_nil(dry_err)
+                test.is_true(dry_out.dry_run)
+                test.eq(plan_calls, 1, "verbatim install_payload with plan_id must hit real plan_cache")
+
+                -- Modifying any payload field misses the cache and re-plans fresh.
+                local modified = deep_copy(planned.install_payload)
+                modified.dependencies[1].version = ">=1.0.0"
+                modified.dry_run = true
+                local mod_out, mod_err = svc:install(modified)
+                test.is_nil(mod_err)
+                test.is_true(mod_out.dry_run)
+                test.eq(plan_calls, 2, "modified payload must miss real plan_cache")
+
+                -- Real install with cached plan_id passes expected_version to governance.publish.
+                local real_out, real_err = svc:install(deep_copy(planned.install_payload))
+                test.is_nil(real_err)
+                test.eq(plan_calls, 2, "real install with valid plan_id must hit real plan_cache")
+                test.eq((gov_state :: any).last_options.expected_version, 50)
+                test.not_nil(real_out)
+
+                -- Advancing registry version (just happened via install -> 51) misses cached plan_id.
+                local bumped = deep_copy(planned.install_payload)
+                bumped.dry_run = true
+                local _, bump_err = svc:install(bumped)
+                test.is_nil(bump_err)
+                test.eq(plan_calls, 3, "registry version advance must miss and evict cached plan_id")
+
+                -- Real install with fresh plan_id still enforces expected_resolution drift protection.
+                local planned2, plan2_err = svc:plan_install({
+                    dependencies = { { component = "acme/tool", version = ">=2.0.0" } },
+                    migration_policy = "none",
+                })
+                test.is_nil(plan2_err)
+                local drifted = deep_copy(planned2.install_payload)
+                drifted.planned_resolution = { { module = "acme/tool", version = "1.0.0" } }
+                local drifted_out, drifted_err = svc:install(drifted)
+                test.is_nil(drifted_out)
+                test.eq(err_code(drifted_err), "PLAN_OUTDATED")
+
+                -- Non-applicable plans are never cached.
+                test.is_nil(plan_cache.put(50, { applicable = false, native_plan = {}, install_payload = {} }))
+                plan_cache.delete(50, plan_id)
+                plan_cache.delete(51, planned2.install_payload.plan_id)
             end)
         end)
 
@@ -8655,7 +8876,7 @@ local function define_tests()
                 local out, err = svc:install({
                     component = "wippy/foo",
                     version = "v1.2.3",
-                    run_migrations = true,
+                    migration_policy = "up",
                 }, { actor_id = "admin-1" })
 
                 test.is_nil(out)
@@ -8909,7 +9130,7 @@ local function define_tests()
                 local out, err = svc:install({
                     component = "wippy/foo",
                     version = ">=v1.0.0",
-                    run_migrations = true,
+                    migration_policy = "up",
                 }, { actor_id = "admin-1" })
 
                 test.is_nil(out)
@@ -8933,7 +9154,7 @@ local function define_tests()
                 local out, err = svc:install({
                     component = "wippy/foo",
                     version = ">=v1.0.0",
-                    run_migrations = true,
+                    migration_policy = "up",
                 }, { actor_id = "admin-1" })
 
                 test.is_nil(out)
@@ -9164,9 +9385,7 @@ local function define_tests()
                     },
                 }
                 local selected = { [consumer] = "2.0.0", [shared] = "2.0.0", [added] = "1.0.0" }
-                local previews = 0
                 local state = { version = 90, plan = function()
-                    previews = previews + 1
                     return {
                         digest = "combined",
                         resolution = { modules = {
@@ -9175,10 +9394,10 @@ local function define_tests()
                             { name = added, version = selected[added] },
                             { name = retired, version = "1.0.0" },
                         } },
-                        changes = previews == 2 and {
+                        changes = {
                             { op = "delete", entry = old_edge },
                             { op = "create", entry = new_edge },
-                        } or {},
+                        },
                     }, nil
                 end }
                 local gov_state = { current_version = 90 }
@@ -9216,8 +9435,11 @@ local function define_tests()
                         local plan, plan_err = pl:plan_install(args)
                         test.is_nil(plan_err)
                         test.eq(plan.plans[1].graph[2].module, shared)
-                        test.eq(plan.plans[1].graph[2].version, "1.0.0")
+                        test.eq(plan.plans[1].graph[2].version, "2.0.0")
                         test.eq(plan.native_plan.resolution.modules[2].version, "2.0.0")
+                        -- Verify service migration scope comes from final native
+                        -- batch_migration_selection even if a root graph differed.
+                        plan.plans[1].graph[2].version = "1.0.0"
                         return plan, nil
                     end },
                     sql = fake_sql(), uuid = fake_uuid(), process = fake_process({}),

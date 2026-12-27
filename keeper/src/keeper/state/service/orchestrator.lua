@@ -37,9 +37,9 @@ local function reply_to_waiter(waiter, body)
     process.send(waiter.from, waiter.respond_to, body)
 end
 
-local function synced_to(state, version)
+local function synced_to(state, version, current_id)
     local synced = tonumber(state.last_sync_version)
-    return state.database_ready and synced ~= nil and synced >= version
+    return state.database_ready and synced ~= nil and current_id ~= nil and synced <= current_id and synced >= version
 end
 
 local function is_idle(state)
@@ -55,10 +55,21 @@ end
 
 -- Answers the readers whose version the state reached; returns the highest version a reader still waits for.
 local function release_waiters(state)
+    local current_ver, ver_err = registry.current_version()
+    local current_id = (not ver_err and current_ver) and tonumber(current_ver:id()) or nil
+    if current_id == nil then
+        fail_waiters(state, "failed to verify current registry version: " .. tostring(ver_err or "unavailable"))
+        return nil
+    end
     local remaining = {}
     local wanted = nil
     for _, waiter in ipairs(state.waiters) do
-        if synced_to(state, waiter.version) then
+        if waiter.version > current_id then
+            reply_to_waiter(waiter, {
+                success = false,
+                error = "registry version " .. tostring(waiter.version) .. " no longer exists (current: " .. tostring(current_id) .. ")",
+            })
+        elseif synced_to(state, waiter.version, current_id) then
             reply_to_waiter(waiter, { success = true, version = state.last_sync_version })
         else
             table.insert(remaining, waiter)
@@ -84,6 +95,7 @@ local function spawn_reconciliation(state)
         respond_to_changes(state.pending_responses, { success = false, error = err })
         state.pending_responses = {}
         state.pending_version = nil
+        fail_waiters(state, err)
         return
     end
 
@@ -91,6 +103,7 @@ local function spawn_reconciliation(state)
     state.worker_responses = state.pending_responses
     state.pending_responses = {}
     state.pending_version = nil
+    state.pending_reconcile = false
     log:debug("Reconciliation worker spawned", { pid = pid })
 end
 
@@ -152,31 +165,51 @@ local function handle_worker_exit(state, event)
             changes_made = result.changes_made
         })
         local wanted = release_waiters(state)
-        if wanted ~= nil and (state.pending_version == nil or wanted > state.pending_version) then
+        local pending_num = tonumber(state.pending_version)
+        if wanted ~= nil and (pending_num == nil or wanted > pending_num) then
             state.pending_version = wanted
         end
-        if state.pending_version ~= nil and state.pending_version ~= result.version then
-            spawn_reconciliation(state)
+        if state.pending_reconcile or (state.pending_version ~= nil and state.pending_version ~= result.version) then
+            if not state.upgrade_pending then
+                spawn_reconciliation(state)
+            end
         else
             respond_to_changes(state.pending_responses, result)
             state.pending_responses = {}
             state.pending_version = nil
+            state.pending_reconcile = false
         end
     else
-        local error_msg = result.error or "Unknown error"
+        local error_msg = tostring(result.error or "Unknown error")
         state.database_ready = false
         log:error("State synchronization failed", { error = error_msg })
         if is_reconciliation then
-            respond_to_changes(state.pending_responses, result)
-            state.pending_responses = {}
-            state.pending_version = nil
-            fail_waiters(state, error_msg)
             if error_msg:find("no such table") then
+                respond_to_changes(state.pending_responses, result)
+                state.pending_responses = {}
+                state.pending_version = nil
+                state.pending_reconcile = false
+                fail_waiters(state, error_msg)
                 error("Tables not ready: " .. error_msg)
+            end
+            if state.pending_reconcile or state.pending_version ~= nil then
+                state.pending_reconcile = false
+                if not state.upgrade_pending then
+                    log:info("Reconciliation failed with newer pending changes - retrying reconciliation")
+                    spawn_reconciliation(state)
+                end
+            else
+                respond_to_changes(state.pending_responses, result)
+                state.pending_responses = {}
+                state.pending_version = nil
+                state.pending_reconcile = false
+                fail_waiters(state, error_msg)
             end
         else
             log:info("Sync failure - triggering reconciliation")
-            spawn_reconciliation(state)
+            if not state.upgrade_pending then
+                spawn_reconciliation(state)
+            end
         end
     end
 end
@@ -230,13 +263,14 @@ local function handle_wait_synced(state, from, payload)
         process.send(from, respond_to, { success = false, error = "Failed to get current registry version: " .. tostring(err) })
         return
     end
-    if version > tonumber(current:id()) then
+    local current_id = tonumber(current:id())
+    if not current_id or version > current_id then
         process.send(from, respond_to, { success = false, error = "registry version " .. tostring(version) .. " does not exist" })
         return
     end
 
     local waiter = { from = from, respond_to = respond_to, version = version }
-    if synced_to(state, version) then
+    if synced_to(state, version, current_id) then
         reply_to_waiter(waiter, { success = true, version = state.last_sync_version })
         return
     end
@@ -299,7 +333,7 @@ local function handle_sync_branch(state, from, payload)
 end
 
 local function handle_registry_change(state, from, payload)
-    local version = payload.version
+    local version = tonumber(payload.version) or payload.version
     local changeset: table = payload.changeset or {}
     local is_version_operation = payload.is_version_operation or false
 
@@ -309,7 +343,16 @@ local function handle_registry_change(state, from, payload)
         is_version_operation = is_version_operation
     })
 
-    state.pending_version = version
+    if is_version_operation then
+        state.pending_version = version
+        state.pending_reconcile = true
+    else
+        local pending_num = tonumber(state.pending_version)
+        local incoming_num = tonumber(version)
+        if state.pending_version == nil or incoming_num == nil or pending_num == nil or incoming_num > pending_num then
+            state.pending_version = version
+        end
+    end
     if payload.respond_to then
         state.pending_responses[payload.respond_to] = from
     end
@@ -318,7 +361,11 @@ local function handle_registry_change(state, from, payload)
         return
     end
 
-    if not state.database_ready or is_version_operation then
+    local last_synced = tonumber(state.last_sync_version)
+    local incoming_version = tonumber(version)
+    local is_nonconsecutive = last_synced ~= nil and incoming_version ~= nil and incoming_version ~= last_synced + 1
+
+    if not state.database_ready or is_version_operation or is_nonconsecutive then
         spawn_reconciliation(state)
     elseif #changeset == 0 then
         state.last_sync_version = version
@@ -332,8 +379,15 @@ local function handle_registry_change(state, from, payload)
     end
 end
 
-local function run()
+local function run(handover)
     log:info("Starting State System Orchestrator")
+
+    if type(process.set_options) == "function" then
+        local opted, opt_err = process.set_options({ upgradable = true })
+        if opt_err or not opted then
+            log:warn("Failed to enable upgradable option on state orchestrator", { error = opt_err })
+        end
+    end
 
     local pid, err = process.pid()
     if err then
@@ -348,9 +402,11 @@ local function run()
         last_sync_version = nil,
         last_sync_time = nil,
         pending_version = nil,
-        pending_responses = {},
+        pending_reconcile = false,
+        pending_responses = (type(handover) == "table" and type(handover.pending_responses) == "table") and handover.pending_responses or {},
         worker_responses = {},
-        waiters = {}
+        waiters = (type(handover) == "table" and type(handover.waiters) == "table") and handover.waiters or {},
+        upgrade_pending = false,
     }
 
     local db, err = sql.get(consts.DATABASE.RESOURCE_ID)
@@ -420,6 +476,11 @@ local function run()
 
             if event.kind == process.event.EXIT then
                 handle_worker_exit(state, event)
+            elseif event.kind == process.event.OUTDATED then
+                state.upgrade_pending = true
+                if state.reconcile_worker_pid or state.sync_worker_pid then
+                    log:debug("Code update received; draining active state worker before upgrade")
+                end
             elseif event.kind == process.event.CANCEL then
                 log:debug("Cancellation requested, shutting down")
 
@@ -435,6 +496,20 @@ local function run()
                     last_sync_version = state.last_sync_version
                 }
             end
+        end
+
+        if state.upgrade_pending and not state.reconcile_worker_pid and not state.sync_worker_pid then
+            log:info("Upgrading State System Orchestrator", {
+                last_sync_version = state.last_sync_version,
+                waiters = #state.waiters,
+            })
+            if #state.waiters > 0 or next(state.pending_responses) ~= nil then
+                return process.upgrade(nil, {
+                    waiters = state.waiters,
+                    pending_responses = state.pending_responses,
+                })
+            end
+            return process.upgrade()
         end
     end
 end

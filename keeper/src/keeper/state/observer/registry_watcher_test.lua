@@ -60,10 +60,31 @@ local function define_tests()
             test.is_true(sent[1].is_version_operation)
         end)
 
+        it("retries briefly when the orchestrator is restarting across an upgrade", function()
+            local attempts = 0
+            mock("process.send", function()
+                attempts = attempts + 1
+                return attempts >= 3
+            end)
+
+            local result = watcher.run({
+                changeset = {},
+                result = { success = true, version = 5 },
+                _retry_delays = { "1ms", "1ms", "1ms" },
+            })
+
+            test.is_true(result.success)
+            test.eq(attempts, 3)
+        end)
+
         it("fails when the orchestrator cannot be reached", function()
             mock("process.send", function() return false end)
 
-            local result = watcher.run({ changeset = {}, result = { success = true, version = 3 } })
+            local result = watcher.run({
+                changeset = {},
+                result = { success = true, version = 3 },
+                _retry_delays = {},
+            })
 
             test.is_false(result.success)
         end)

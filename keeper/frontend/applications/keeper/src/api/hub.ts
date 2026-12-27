@@ -99,7 +99,7 @@ export interface InstallPayload {
   name?: string
   branch?: string
   migration_policy?: 'none' | 'up'
-  run_migrations?: boolean
+  plan_id?: string
   dry_run?: boolean
   source?: string
   parameters?: Record<string, RequirementValue> | Array<{ name: string; value: RequirementValue }>

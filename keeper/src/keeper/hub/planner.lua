@@ -5,6 +5,7 @@ local gov_consts = require("gov_consts")
 local ownership = require("ownership")
 local native_preview = require("native_preview")
 local consumer_uses = require("consumer_uses")
+local plan_cache = require("plan_cache")
 local plan_guard = require("plan_guard")
 
 type ServiceError = unknown
@@ -1163,8 +1164,10 @@ function Planner:resolve_dependency_destination_args(args): (unknown?, unknown?)
     return out, nil
 end
 
-function Planner:replacement_version(component)
-    local native = self.native_modules and self.native_modules[component] == true
+function Planner:replacement_version(component, allow_unchanged_native)
+    local changed = self.native_changed_modules and self.native_changed_modules[component] == true
+    local unchanged = allow_unchanged_native and self.native_modules and self.native_modules[component] == true
+    local native = changed or unchanged
     local index = native and self.native_ownership or self:ownership_index()
     local selection, selection_err = index:selection_of(component)
     if selection_err then return nil, err("INTERNAL", tostring(selection_err)) end
@@ -1188,6 +1191,7 @@ function Planner:replacement_version(component)
             table.insert(kinds, entry.kind)
         end
     end
+    local rk, pg, dp, rp = planned_entry_metadata(entries)
     return {
         version = selection.version,
         source = selection.source,
@@ -1196,6 +1200,55 @@ function Planner:replacement_version(component)
         protected = selection.protected,
         dependencies = dependencies,
         requirements = requirements_from_entries(entries),
+        resource_kinds = next(rk) ~= nil and rk or nil,
+        resource_private = next(rp) ~= nil and rp or nil,
+        policy_groups = #pg > 0 and pg or nil,
+        dependency_parameters = #dp > 0 and dp or nil,
+        entries = entries,
+        entry_count = #entries,
+        entry_kinds = kinds,
+    }, nil
+end
+
+-- Build version details directly from an already-installed module in the local
+-- registry snapshot when it owns concrete entries, avoiding redundant Hub HTTP
+-- round-trips during transitive resolution of unchanged installed modules.
+function Planner:installed_version_details(component)
+    local index = self:ownership_index()
+    local selection, selection_err = index:selection_of(component)
+    if selection_err or not selection or trim(selection.version) == "" then return nil, nil end
+    local entries, entries_err = index:entries_for(component)
+    if entries_err or type(entries) ~= "table" or #entries == 0 then return nil, nil end
+    local children, children_err = self:installed_child_components(component, index)
+    if children_err then return nil, children_err end
+    local dependencies = {}
+    for _, child in ipairs(children) do
+        local parsed, parse_err = M.parse_component(child.ref)
+        if not parsed then return nil, parse_err end
+        table.insert(dependencies, {
+            org = parsed.org, name = parsed.module, version_constraint = child.constraint,
+        })
+    end
+    local kinds, seen = {}, {}
+    for _, entry in ipairs(entries) do
+        if not seen[entry.kind] then
+            seen[entry.kind] = true
+            table.insert(kinds, entry.kind)
+        end
+    end
+    local rk, pg, dp, rp = planned_entry_metadata(entries)
+    return {
+        version = selection.version,
+        source = selection.source,
+        digest = selection.digest,
+        size_bytes = selection.size_bytes,
+        protected = selection.protected,
+        dependencies = dependencies,
+        requirements = requirements_from_entries(entries),
+        resource_kinds = next(rk) ~= nil and rk or nil,
+        resource_private = next(rp) ~= nil and rp or nil,
+        policy_groups = #pg > 0 and pg or nil,
+        dependency_parameters = #dp > 0 and dp or nil,
         entries = entries,
         entry_count = #entries,
         entry_kinds = kinds,
@@ -1570,9 +1623,30 @@ function Planner:select_version_for_constraints(component, incoming, preferred, 
         return preferred, nil
     end
 
-    local replacement, replacement_err = self:replacement_version(component)
+    local is_direct_root = false
+    for _, edge in ipairs(incoming) do
+        if edge.required_by == "root" then
+            is_direct_root = true
+            break
+        end
+    end
+
+    local replacement, replacement_err = self:replacement_version(component, not is_direct_root)
     if replacement_err then return nil, replacement_err end
     if replacement and admits(replacement) then return replacement, nil end
+
+    -- An unchanged transitive installed module with live registry entries keeps
+    -- its version whenever every incoming constraint still admits it; resolve
+    -- directly from the local snapshot instead of fetching versions/artifacts
+    -- over the Hub network. Direct targets still query the catalog so callers
+    -- like security_scan receive published version identifiers and exact refs.
+    if not is_direct_root and trim(installed_version) ~= "" then
+        local local_installed, local_err = self:installed_version_details(component)
+        if local_err then return nil, local_err end
+        if local_installed and admits(local_installed) then
+            return local_installed, nil
+        end
+    end
 
     local versions, versions_err = self:list_all_versions(component)
     if not versions then return nil, versions_err end
@@ -2676,17 +2750,26 @@ end
 
 -- The migration policy an install runs under when the caller names none.
 -- Installing a module version without its schema is never a valid state: a
--- pending migration leaves the new code running against missing tables and
--- every scheduled task of that module fails until someone notices. The
--- default is therefore "up"; an explicit policy always wins, and
--- run_migrations=false opts out as "none".
-function M.migration_policy_for(args)
-    args = args or {}
-    if type(args.migration_policy) == "string" and args.migration_policy ~= "" then
-        return args.migration_policy
+-- Every install defaults to running pending migrations ("up") so installed code
+-- never outruns its schema; pass migration_policy="none" to opt out explicitly.
+function M.validate_migration_policy(args)
+    if type(args) ~= "table" then return "up", nil end
+    local raw = args.migration_policy
+    if raw ~= nil then
+        if raw ~= "up" and raw ~= "none" then
+            return nil, err("BAD_REQUEST", "migration_policy must be up or none")
+        end
+        return raw, nil
     end
-    if args.run_migrations == false then return "none" end
-    return "up"
+    if args.run_migrations == false then
+        return nil, err("BAD_REQUEST", "run_migrations is not supported; use migration_policy='none' to skip migrations")
+    end
+    return "up", nil
+end
+
+function M.migration_policy_for(args)
+    local policy = M.validate_migration_policy(args)
+    return policy or "up"
 end
 
 -- Runtime links a requirement through its own module's dependency entry.
@@ -2755,11 +2838,15 @@ function Planner:preview_dependencies(dependencies, validate_uses)
         return nil, plan_err
     end
     self.native_modules = {}
+    self.native_changed_modules = {}
     self.native_resources = {}
     self.native_private = {}
     for _, change in ipairs(plan.changes) do
         local owner = change.entry.registry and trim(change.entry.registry.owner)
-        if owner and owner ~= "" then self.native_modules[owner] = true end
+        if owner and owner ~= "" then
+            self.native_modules[owner] = true
+            self.native_changed_modules[owner] = true
+        end
         if change.op == "delete" then
             desired[change.entry.id] = nil
             self.native_resources[change.entry.id] = false
@@ -2770,9 +2857,38 @@ function Planner:preview_dependencies(dependencies, validate_uses)
             self.native_private[change.entry.id] = is_private_entry(change.entry)
         end
     end
+    -- Also mark unchanged installed modules that have concrete owned entries in
+    -- the projected snapshot so transitive resolution reads them locally instead
+    -- of hitting the remote Hub API for dozens of untouched dependencies.
+    local installed_versions = {}
+    if type(state.resolution) == "table" and type(state.resolution.modules) == "table" then
+        for _, mod in ipairs(state.resolution.modules) do
+            local name = trim(mod and mod.name)
+            if name ~= "" then installed_versions[name] = trim(mod.version) end
+        end
+    end
+    local owned_in_desired = {}
+    for _, row in pairs(desired) do
+        local owner = type(row.registry) == "table" and trim(row.registry.owner) or ""
+        if owner ~= "" then owned_in_desired[owner] = true end
+    end
+    if type(plan.resolution) == "table" and type(plan.resolution.modules) == "table" then
+        for _, mod in ipairs(plan.resolution.modules) do
+            local name = trim(mod and mod.name)
+            local version = trim(mod and mod.version)
+            if name ~= "" and version ~= "" and installed_versions[name] == version and owned_in_desired[name] then
+                self.native_modules[name] = true
+            end
+        end
+    end
+    self.native_state = state
+    self.native_plan_raw = plan
+    self.native_desired = desired
+    self.native_validated_uses = false
     if validate_uses then
         local uses_err = consumer_uses.check(state, plan, desired)
         if uses_err then return nil, uses_err end
+        self.native_validated_uses = true
     end
     local entries = {}
     for _, row in pairs(desired) do entries[#entries + 1] = row end
@@ -2813,6 +2929,76 @@ function Planner:preview_dependencies(dependencies, validate_uses)
         return {state = function() return projected, nil end}, nil
     end})
     return plan, nil
+end
+
+function Planner:validate_projected_uses()
+    if self.native_validated_uses then return nil end
+    if not self.native_state or not self.native_plan_raw or not self.native_desired then
+        return nil
+    end
+    local uses_err = consumer_uses.check(self.native_state, self.native_plan_raw, self.native_desired)
+    if uses_err then return uses_err end
+    self.native_validated_uses = true
+    return nil
+end
+
+local function deep_equal(a: any, b: any): boolean
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for k, v in pairs(a) do
+        if not deep_equal(v, b[k]) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+local function same_parameter_lists(left, right)
+    local a = type(left) == "table" and left or {}
+    local b = type(right) == "table" and right or {}
+    if #a ~= #b then return false end
+    local by_name = {}
+    for _, row in ipairs(a) do
+        if type(row) ~= "table" or type(row.name) ~= "string" then return false end
+        by_name[row.name] = row.value
+    end
+    local seen = {}
+    for _, row in ipairs(b) do
+        if type(row) ~= "table" or type(row.name) ~= "string" or seen[row.name] then return false end
+        seen[row.name] = true
+        if not deep_equal(by_name[row.name], row.value) then return false end
+    end
+    return true
+end
+
+local function same_dependency_entries(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" or #left ~= #right then
+        return false
+    end
+    local by_id = {}
+    for _, entry in ipairs(left) do
+        if type(entry) ~= "table" or type(entry.id) ~= "string" then return false end
+        by_id[entry.id] = entry
+    end
+    for _, entry in ipairs(right) do
+        if type(entry) ~= "table" or type(entry.id) ~= "string" then return false end
+        local prev = by_id[entry.id]
+        if not prev then return false end
+        if prev.kind ~= entry.kind then return false end
+        local pd = type(prev.data) == "table" and prev.data or {}
+        local ed = type(entry.data) == "table" and entry.data or {}
+        if trim(pd.component) ~= trim(ed.component) or trim(pd.version) ~= trim(ed.version) then
+            return false
+        end
+        if not same_parameter_lists(pd.parameters, ed.parameters) then
+            return false
+        end
+        if not deep_equal(prev.meta or {}, entry.meta or {}) then
+            return false
+        end
+    end
+    return true
 end
 
 function Planner:preview_install(entry, requirement_plan)
@@ -2881,8 +3067,8 @@ local function plan_batch_inputs(instance, inputs, args)
         plan.binding_dependencies = selected
     end
     return {plans = plans, applicable = applicable,
-        install_payload = {dependencies = payload, run_migrations = args.run_migrations,
-            migration_policy = args.migration_policy}}, nil, entries
+        install_payload = {dependencies = payload,
+            migration_policy = M.migration_policy_for(args)}}, nil, entries
 end
 
 local function native_requirement_diagnostics(native_err)
@@ -3058,6 +3244,7 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
     for _, entry in ipairs(entries) do
         if not live[entry.id] then upgrade[#upgrade + 1] = entry end
     end
+    local previewed_upgrade = upgrade
     local new_plan, new_err = self:preview_dependencies(upgrade)
     local diagnostics = not new_plan and native_requirement_diagnostics(new_err)
     if diagnostics then
@@ -3073,11 +3260,12 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
             if not live[dependency.id] then linked[#linked + 1] = dependency end
             if dependency.id == target.id then entries[app_index] = dependency end
         end
+        previewed_upgrade = linked
         new_plan, new_err = self:preview_dependencies(linked)
     end
     if not new_plan then return nil, new_err end
     local selected = selected_module(new_plan.resolution, root)
-    if not selected or selected.version == current.version then return true end
+    if not selected or selected.version == current.version then return true, nil, nil, new_plan, previewed_upgrade end
 
     local newer = owned_declarations(self.native_entries, root)
     local aliases = requirement_aliases(state.entries)
@@ -3114,7 +3302,7 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
             if released and released.component == active.component then
                 local args = index and inputs[index] or {
                     id = id, component = active.component, migration_policy = root_input.migration_policy,
-                    run_migrations = root_input.run_migrations, requirement_bindings = reviewed_by_owner[active.component],
+                    requirement_bindings = reviewed_by_owner[active.component],
                 }
                 if not index and args.requirement_bindings then forwarded[active.component] = true end
                 local supplied, supplied_err = M.normalize_parameters(index and batch_args.dependencies[index].parameters)
@@ -3146,19 +3334,22 @@ function Planner:prepare_deployment_upgrade(inputs, entries, batch_args)
         root_input.requirement_bindings = root_bindings
     end
     self.upgrade_selection = {module = root, version = selected.version, digest = selected.digest}
-    return true
+    return true, nil, nil, new_plan, previewed_upgrade
 end
 
 function Planner:plan_batch(args)
     if not is_array(args.dependencies) or #args.dependencies == 0 then
         return nil, err("BAD_REQUEST", "dependencies must be a non-empty array")
     end
+    local _, batch_policy_err = M.validate_migration_policy(args)
+    if batch_policy_err then return nil, batch_policy_err end
     local inputs, entries, ids, components = {}, {}, {}, {}
     for index, item in ipairs(args.dependencies) do
         if type(item) ~= "table" then return nil, err("BAD_REQUEST", "dependencies must contain objects") end
         local input = shallow_copy(item)
         if input.migration_policy == nil then input.migration_policy = args.migration_policy end
-        if input.run_migrations == nil then input.run_migrations = args.run_migrations end
+        local _, item_policy_err = M.validate_migration_policy(input)
+        if item_policy_err then return nil, item_policy_err end
         local destination, destination_err = self:resolve_dependency_destination_args(input)
         if not destination then return nil, destination_err end
         local entry, entry_err = M.build_dependency_entry(destination)
@@ -3177,10 +3368,16 @@ function Planner:plan_batch(args)
         ids[entry.id], components[component] = index, index
         entries[#entries + 1], inputs[#inputs + 1] = entry, destination
     end
-    local ready, prepare_err, draft = self:prepare_deployment_upgrade(inputs, entries, args)
+    local ready, prepare_err, draft, upgrade_plan, upgrade_entries = self:prepare_deployment_upgrade(inputs, entries, args)
     if not ready then return draft, prepare_err end
     self.batch_entries, self.batch_native = entries, nil
-    local native, native_err = self:preview_dependencies(entries)
+    local native, native_err, previewed_entries
+    if upgrade_plan and same_dependency_entries(upgrade_entries, entries) then
+        native, previewed_entries = upgrade_plan, upgrade_entries
+    else
+        previewed_entries = entries
+        native, native_err = self:preview_dependencies(entries)
+    end
     if not native then
         local diagnostics = native_requirement_diagnostics(native_err)
         if not diagnostics then
@@ -3198,6 +3395,7 @@ function Planner:plan_batch(args)
             self.batch_entries, self.batch_native = nil, nil
             return draft, draft_err
         end
+        previewed_entries = configured
         native, native_err = self:preview_dependencies(configured)
         if not native then self.batch_entries = nil; return nil, native_err end
     end
@@ -3207,9 +3405,15 @@ function Planner:plan_batch(args)
         self.batch_entries, self.batch_native = nil, nil
         return result, plan_err
     end
-    native, native_err = self:preview_dependencies(configured, true)
-    self.batch_entries, self.batch_native = nil, nil
-    if not native then return nil, native_err end
+    if same_dependency_entries(previewed_entries, configured) then
+        local uses_err = self:validate_projected_uses()
+        self.batch_entries, self.batch_native = nil, nil
+        if uses_err then return nil, uses_err end
+    else
+        native, native_err = self:preview_dependencies(configured, true)
+        self.batch_entries, self.batch_native = nil, nil
+        if not native then return nil, native_err end
+    end
     if self.upgrade_selection then
         local expected = self.upgrade_selection
         local selected = selected_module(native.resolution, expected.module)
@@ -3280,7 +3484,7 @@ end
 -- the reviewed child plans to commit retained declarations atomically.
 function Planner:plan_single_deployment(args)
     local batch, batch_err = self:plan_batch({
-        dependencies = {args}, migration_policy = args.migration_policy, run_migrations = args.run_migrations,
+        dependencies = {args}, migration_policy = args.migration_policy,
     })
     if not batch then return nil, batch_err end
     local plans = batch.plans :: {any}
@@ -3327,7 +3531,9 @@ end
 function Planner:plan_install(args)
     args = args or {}
     if not self.batch_entries then
-        self.native_ownership, self.native_modules, self.native_resources, self.native_private, self.native_entries = nil, nil, nil, nil, nil
+        local _, policy_err = M.validate_migration_policy(args)
+        if policy_err then return nil, policy_err end
+        self.native_ownership, self.native_modules, self.native_changed_modules, self.native_resources, self.native_private, self.native_entries = nil, nil, nil, nil, nil, nil
         self.upgrade_snapshot, self.upgrade_parameters, self.upgrade_selection = nil, nil, nil
         self.batch_components = nil
     end
@@ -3400,7 +3606,7 @@ function Planner:plan_install(args)
             native_resolution_error = {kind = native_err:kind(), message = native_err:message(), details = details}
         end
     end
-    if native_plan then
+    if native_plan and not self.batch_entries then
         graph, graph_err = self:resolve_install_graph(data.component, data.version, {
             max_depth = planned_args.max_depth, max_modules = planned_args.max_modules, dependency_id = entry.id,
         })
@@ -3466,11 +3672,23 @@ function Planner:plan_install(args)
 end
 
 function M.plan_install(args)
-    return native_preview.run(function()
+    local attempt_version
+    local result, plan_err, deployment = native_preview.run(function()
+        local ver_obj, ver_err = registry.current_version()
+        attempt_version = (not ver_err and ver_obj) and tonumber(ver_obj:id()) or nil
         local instance = M.new()
-        local result, plan_err = instance:plan_install(args)
-        return result, plan_err, instance.native_preview_refusal
+        local planned, err_p, dep = instance:plan_install(args)
+        return planned, err_p, instance.native_preview_refusal, dep
     end)
+    if not result then return nil, plan_err end
+    if attempt_version ~= nil then
+        local after_obj, after_err = registry.current_version()
+        local after_version = (not after_err and after_obj) and tonumber(after_obj:id()) or nil
+        if after_version == attempt_version then
+            plan_cache.put(attempt_version, result, deployment)
+        end
+    end
+    return result, nil, deployment
 end
 
 return M

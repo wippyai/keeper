@@ -28,7 +28,7 @@ local function run(args)
         return {success = true}
     end
 
-    local is_version_operation = #changeset == 0
+    local is_version_operation = (#changeset == 0) or (result.is_version_operation == true)
 
     log:debug("Processing registry changes", {
         changeset_count = #changeset,
@@ -47,7 +47,17 @@ local function run(args)
         is_version_operation = is_version_operation
     }
 
+    -- Retry briefly when the state orchestrator is restarting across a Keeper update.
+    local retry_delays = type(args._retry_delays) == "table" and args._retry_delays
+        or { "50ms", "100ms", "150ms", "200ms", "250ms", "250ms" }
     local ok = process.send(consts.PROCESS_NAMES.ORCHESTRATOR, consts.TOPICS.REGISTRY_CHANGE, message)
+    if not ok and type(time.sleep) == "function" then
+        for _, delay in ipairs(retry_delays) do
+            time.sleep(delay)
+            ok = process.send(consts.PROCESS_NAMES.ORCHESTRATOR, consts.TOPICS.REGISTRY_CHANGE, message)
+            if ok then break end
+        end
+    end
     if not ok then
         log:error("Failed to send registry change to orchestrator", {
             request_id = request_id
