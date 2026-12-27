@@ -22,8 +22,12 @@ local function define_tests()
                 test.is_nil(cerr)
                 token = created.token
             end
+            id = id or string.rep("a", 64)
+            local ok_init, init_err = tokens.init_session_state(token, id)
+            test.is_nil(init_err)
+            test.is_true(ok_init)
             credentials[token] = true
-            return { token = token, mcp_session_id = id or string.rep("a", 64) }
+            return { token = token, mcp_session_id = id }
         end
         local function select_branch(s, branch, changeset)
             dispatch.apply_control(s, { _control = { context = { session = {

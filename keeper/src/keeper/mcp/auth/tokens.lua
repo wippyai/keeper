@@ -486,7 +486,15 @@ function tokens.prune_stale(opts)
     local idle_candidates = {}
     local is_live = type(opts.is_live_session) == "function" and opts.is_live_session or nil
     for _, row in ipairs(idle_rows or {}) do
-        if not is_live or not is_live(row.token, row.session_id) then
+        if is_live and is_live(row.token, row.session_id) then
+            -- Refresh live SSE session liveness so it leaves the stale queue and
+            -- cannot starve subsequent idle sessions past LIMIT.
+            local _, live_touch_err = touch_session_state_on_db(db, row.token, row.session_id, 0, now_unix)
+            if live_touch_err then
+                db:release()
+                return nil, "Prune live session refresh failed: " .. tostring(live_touch_err)
+            end
+        else
             table.insert(idle_candidates, row)
         end
     end
@@ -648,6 +656,7 @@ local function update_context(raw_token, session_id, set, delete)
     local key, herr = digest(raw_token)
     if herr then return false, herr end
     local now = time.now():unix()
+    local set_map = { updated_at = now }
     local values = { token = key, session_id = session_id, updated_at = now }
     local updates = {}
     for _, field in ipairs({ "overlay_branch", "changeset_id" }) do
@@ -657,7 +666,9 @@ local function update_context(raw_token, session_id, set, delete)
             if name == field then remove = true end
         end
         if remove or value ~= nil then
-            values[field] = not remove and value or sql.NULL
+            local val = not remove and value or sql.NULL
+            values[field] = val
+            set_map[field] = val
             table.insert(updates, field .. " = excluded." .. field)
         end
     end
@@ -676,14 +687,40 @@ local function update_context(raw_token, session_id, set, delete)
         db:release()
         return false, write_err
     end
-    local _, exec_err = sql.builder.insert("keeper_mcp_session_state")
-        :set_map(values)
-        :suffix("ON CONFLICT(token, session_id) DO UPDATE SET " .. table.concat(updates, ", "))
-        :run_with(tx):exec()
-    if exec_err then
-        rollback_tx(tx, "update_context.upsert")
-        db:release()
-        return false, "Upsert failed: " .. tostring(exec_err)
+    if session_id ~= "" then
+        -- Transport sessions are created on initialize and deleted on DELETE.
+        -- Using UPDATE (never INSERT) prevents an in-flight tool call from
+        -- resurrecting a deleted session row after DELETE commits.
+        local res, exec_err = sql.builder.update("keeper_mcp_session_state")
+            :set_map(set_map)
+            :where("token = ? AND session_id = ?", key, session_id)
+            :run_with(tx):exec()
+        if exec_err then
+            rollback_tx(tx, "update_context.update")
+            db:release()
+            return false, "Update failed: " .. tostring(exec_err)
+        end
+        local cnt, cnt_err = affected_count(res)
+        if cnt_err then
+            rollback_tx(tx, "update_context.rows_affected")
+            db:release()
+            return false, "Update failed: " .. cnt_err
+        end
+        if cnt == 0 then
+            rollback_tx(tx, "update_context.not_found")
+            db:release()
+            return false, "MCP session not found"
+        end
+    else
+        local _, exec_err = sql.builder.insert("keeper_mcp_session_state")
+            :set_map(values)
+            :suffix("ON CONFLICT(token, session_id) DO UPDATE SET " .. table.concat(updates, ", "))
+            :run_with(tx):exec()
+        if exec_err then
+            rollback_tx(tx, "update_context.upsert")
+            db:release()
+            return false, "Upsert failed: " .. tostring(exec_err)
+        end
     end
     local _, commit_err = tx:commit()
     db:release()
@@ -693,6 +730,40 @@ end
 
 local function valid_session_id(id)
     return type(id) == "string" and #id == 64 and not id:find("[^0-9a-f]")
+end
+
+function tokens.init_session_state(raw_token, session_id)
+    if not valid_session_id(session_id) then return false, "MCP session ID required" end
+    local key, herr = digest(raw_token)
+    if herr then return false, herr end
+
+    local db, db_err = sql.get(consts.db_id())
+    if db_err then return false, "Database error: " .. tostring(db_err) end
+    local tx, tx_err = db:begin()
+    if tx_err then
+        db:release()
+        return false, "Session state init failed: " .. tostring(tx_err)
+    end
+    local now = time.now():unix()
+    local writable, write_err = ensure_token_writable(tx, db, key, now)
+    if not writable then
+        rollback_tx(tx, "init_session_state.guard")
+        db:release()
+        return false, write_err
+    end
+    local _, exec_err = sql.builder.insert("keeper_mcp_session_state")
+        :set_map({ token = key, session_id = session_id, updated_at = now })
+        :suffix("ON CONFLICT(token, session_id) DO NOTHING")
+        :run_with(tx):exec()
+    if exec_err then
+        rollback_tx(tx, "init_session_state.insert")
+        db:release()
+        return false, "Session state init failed: " .. tostring(exec_err)
+    end
+    local _, commit_err = tx:commit()
+    db:release()
+    if commit_err then return false, "Session state init commit failed: " .. tostring(commit_err) end
+    return true, nil
 end
 
 function tokens.get_session_context(raw_token, session_id)
