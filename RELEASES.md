@@ -1,5 +1,16 @@
 # Release Notes
 
+## keeper/keeper 0.5.148
+
+Hub dependency installs and batch updates now emit ordered `hub.install.step`
+progress events (`phase = "forward"` with `index`/`total` across validation,
+governance apply, migrations, bootloaders, and service verification, plus
+explicit `phase = "rollback"`, `scope = "registry"`,
+`step = "restore_registry_version"` during registry rollback) to the active
+admin actor's relay hub, with `total_steps` on `hub.install.started` and full
+`pcall` protection around `process.registry.lookup` so relay failures can never
+interrupt installs or prevent rollback.
+
 ## keeper/keeper 0.5.147
 
 Hub dependency updates now use a single unified `plan -> install` protocol.
