@@ -121,11 +121,11 @@ M.META_TOOLS = {
     },
     {
         name = "call_tool",
-        description = "Invoke any registry tool by id with the given arguments. Requires native Keeper MCP root security and uses the same dispatch path the MCP client would use if the tool were in its tool list, so it works for tools added after the MCP client snapshot. Session context (overlay_branch, changeset_id) is injected automatically.",
+        description = "Invoke any registry tool by canonical registry id or unique llm_alias with the given arguments. Requires native Keeper MCP root security and uses the same dispatch path the MCP client would use if the tool were in its tool list, so it works for tools added after the MCP client snapshot. Session context (overlay_branch, changeset_id) is injected automatically.",
         inputSchema = {
             type = "object",
             properties = {
-                id = { type = "string", description = "Registry id of the tool (e.g. 'keeper.agents.tools:data')" },
+                id = { type = "string", description = "Canonical registry id (e.g. 'keeper.agents.tools:data') or unique llm_alias (use canonical id when an alias is ambiguous)" },
                 arguments = { type = "object", description = "Arguments object passed to the tool (default {})" },
                 context = { type = "object", description = "Optional extra context overrides merged with session-derived context" },
             },

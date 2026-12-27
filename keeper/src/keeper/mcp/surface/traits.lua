@@ -80,9 +80,9 @@ function M.trait_allowed(session, trait_id)
     return filter_matches(filter, trait_id, tags)
 end
 
-function M.tool_allowed(session, tool_id)
-    local entry, err = registry.get(tool_id)
-    if not entry then return false, err or "tool not found: " .. tostring(tool_id) end
+function M.tool_entry_allowed(session, entry)
+    if not entry then return false, "tool not found" end
+    local tool_id = entry.id
     if not entry.meta or entry.meta.type ~= TOOL_META_TYPE then
         return false, "entry is not a tool: " .. tostring(tool_id)
     end
@@ -95,6 +95,12 @@ function M.tool_allowed(session, tool_id)
         return false, "tool not allowed by session filter: " .. tostring(tool_id)
     end
     return mcp_authorize.tool(session, tool_id, entry)
+end
+
+function M.tool_allowed(session, tool_id)
+    local entry, err = registry.get(tool_id)
+    if not entry then return false, err or "tool not found: " .. tostring(tool_id) end
+    return M.tool_entry_allowed(session, entry)
 end
 
 -- Catalog

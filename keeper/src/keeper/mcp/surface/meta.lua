@@ -275,23 +275,30 @@ function M.list_tools(args, session)
     return { count = #out, tools = out }
 end
 
-function M.call_tool(args, session)
-    local meta_ok, meta_err = surface.meta_allowed(session, "call_tool")
-    if not meta_ok then return nil, meta_err end
+function M.resolve_tool_entry(id, session, opts)
+    opts = opts or {}
+    local get_fn = opts.get or registry.get
+    local find_fn = opts.find or registry.find
+    local allow_fn = opts.is_allowed or mcp_traits.tool_entry_allowed
 
-    args = args or {}
-    local id = args.id
-    if type(id) ~= "string" or id == "" then
-        return nil, "id is required"
+    local entry, rerr = get_fn(id)
+    if entry then
+        if not entry.meta or entry.meta.type ~= TOOL_META_TYPE then
+            return nil, "entry is not a tool: " .. id
+        end
+        local allowed, allow_err = allow_fn(session, entry)
+        if not allowed then
+            return nil, allow_err or ("tool not allowed by session filter: " .. id)
+        end
+        return entry, nil
     end
 
-    local entry, rerr = registry.get(id)
-    if not entry and not id:find(":", 1, true) then
+    if not id:find(":", 1, true) then
         -- Accept a unique llm_alias as well as canonical registry IDs so callers
         -- switching between KickSide MCP and Keeper MCP work seamlessly.
-        -- Filter through mcp_traits.tool_allowed BEFORE returning errors so
-        -- unauthorized canonical registry IDs are never disclosed.
-        local matches, find_err = registry.find({
+        -- Filter through allow_fn BEFORE returning errors so unauthorized
+        -- canonical registry IDs are never disclosed.
+        local matches, find_err = find_fn({
             ["meta.type"] = TOOL_META_TYPE,
             ["meta.llm_alias"] = id,
         })
@@ -300,14 +307,13 @@ function M.call_tool(args, session)
         end
         local allowed_matches = {}
         for _, m in ipairs(type(matches) == "table" and matches or {}) do
-            local ok_allow = mcp_traits.tool_allowed(session, m.id)
+            local ok_allow = allow_fn(session, m)
             if ok_allow then
                 table.insert(allowed_matches, m)
             end
         end
         if #allowed_matches == 1 then
-            entry = allowed_matches[1]
-            id = entry.id
+            return allowed_matches[1], nil
         elseif #allowed_matches > 1 then
             local ids = {}
             for _, m in ipairs(allowed_matches) do table.insert(ids, tostring(m.id)) end
@@ -317,17 +323,25 @@ function M.call_tool(args, session)
             return nil, "tool not found: " .. id
         end
     end
-    if not entry then
-        return nil, rerr or ("tool not found: " .. id)
-    end
-    if not entry.meta or entry.meta.type ~= TOOL_META_TYPE then
-        return nil, "entry is not a tool: " .. id
+
+    return nil, rerr or ("tool not found: " .. id)
+end
+
+function M.call_tool(args, session)
+    local meta_ok, meta_err = surface.meta_allowed(session, "call_tool")
+    if not meta_ok then return nil, meta_err end
+
+    args = args or {}
+    local raw_id = args.id
+    if type(raw_id) ~= "string" or raw_id == "" then
+        return nil, "id is required"
     end
 
-    local allowed, allow_err = mcp_traits.tool_allowed(session, id)
-    if not allowed then
-        return nil, allow_err or ("tool not allowed by session filter: " .. id)
+    local entry, resolve_err = M.resolve_tool_entry(raw_id, session)
+    if not entry then
+        return nil, resolve_err
     end
+    local id = entry.id
 
     local arguments = args.arguments
     if arguments == nil then arguments = {} end

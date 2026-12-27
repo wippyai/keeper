@@ -3771,7 +3771,68 @@ local function define_tests()
                 test.not_nil(result)
             end)
 
-            it("call_tool resolves a unique llm_alias and still enforces session tool filters", function()
+            it("resolve_tool_entry resolves unique llm_alias, filters ineligible candidates, and reports deterministic ambiguity", function()
+                local tool_a = { id = "ns.b:dup_tool", meta = { type = "tool", llm_alias = "dup_alias" } }
+                local tool_b = { id = "ns.a:dup_tool", meta = { type = "tool", llm_alias = "dup_alias" } }
+                local stub_get = function(_id) return nil, nil end
+                local stub_find_none = function(_q) return {}, nil end
+                local stub_find_one = function(_q) return { tool_b }, nil end
+                local stub_find_two = function(_q) return { tool_a, tool_b }, nil end
+
+                -- 0 matches -> tool not found
+                local e0, err0 = mcp_meta.resolve_tool_entry("missing_alias", {}, {
+                    get = stub_get, find = stub_find_none,
+                    is_allowed = function() return true end,
+                })
+                test.is_nil(e0)
+                test.eq(err0, "tool not found: missing_alias")
+
+                -- 1 matching eligible candidate -> resolves cleanly
+                local e1, err1 = mcp_meta.resolve_tool_entry("dup_alias", {}, {
+                    get = stub_get, find = stub_find_one,
+                    is_allowed = function() return true end,
+                })
+                test.is_nil(err1)
+                test.eq(e1.id, "ns.a:dup_tool")
+
+                -- 1 matching ineligible candidate -> tool not found, zero canonical-ID disclosure
+                local e_deny, err_deny = mcp_meta.resolve_tool_entry("dup_alias", {}, {
+                    get = stub_get, find = stub_find_one,
+                    is_allowed = function() return false, "denied" end,
+                })
+                test.is_nil(e_deny)
+                test.eq(err_deny, "tool not found: dup_alias")
+                test.is_nil(tostring(err_deny):find("ns.a:dup_tool", 1, true))
+
+                -- Multiple matching candidates with exactly 1 eligible -> resolves to eligible entry without leaking siblings
+                local e_filtered, err_filtered = mcp_meta.resolve_tool_entry("dup_alias", {}, {
+                    get = stub_get, find = stub_find_two,
+                    is_allowed = function(_s, entry) return entry.id == "ns.b:dup_tool" end,
+                })
+                test.is_nil(err_filtered)
+                test.eq(e_filtered.id, "ns.b:dup_tool")
+
+                -- Multiple eligible candidates -> deterministic sorted ambiguity error
+                local e_amb, err_amb = mcp_meta.resolve_tool_entry("dup_alias", {}, {
+                    get = stub_get, find = stub_find_two,
+                    is_allowed = function() return true end,
+                })
+                test.is_nil(e_amb)
+                test.eq(err_amb, "ambiguous tool alias 'dup_alias'; specify canonical id: ns.a:dup_tool, ns.b:dup_tool")
+
+                -- Real session tool_filter evaluated directly through resolve_tool_entry
+                local filtered_session = new_session({
+                    access_mode = "any",
+                    scopes = { "state.read" },
+                    tool_filter = { include_ids = { "keeper.hub.tools:*" } },
+                })
+                local e_sess, err_sess = mcp_meta.resolve_tool_entry("explore_state", filtered_session)
+                test.is_nil(e_sess)
+                test.eq(err_sess, "tool not found: explore_state")
+                test.is_nil(tostring(err_sess):find("keeper.state.tools:explore", 1, true))
+            end)
+
+            it("call_tool resolves a unique llm_alias end-to-end and denies unknown aliases and non-root callers", function()
                 local root_session = new_session({ access_mode = "any", scopes = { "mcp.root" } })
                 local result, err = mcp_meta.call_tool({
                     id = "explore_state",
@@ -3780,26 +3841,24 @@ local function define_tests()
                 test.is_nil(err)
                 test.not_nil(result)
 
-                local restricted = new_session({
-                    access_mode = "any",
-                    scopes = { "state.read" },
-                    tool_filter = { "keeper.hub.tools:*" },
-                })
-                local denied, deny_err = mcp_meta.call_tool({
-                    id = "explore_state",
-                    arguments = { operation = "tree", root = "keeper.mcp", depth = 1 },
-                }, restricted)
-                test.is_nil(denied)
-                test.not_nil(deny_err)
-                test.is_nil(tostring(deny_err):find("keeper.state.tools:explore", 1, true),
-                    "alias denial must not leak unauthorized canonical registry id")
-
                 local unknown, unk_err = mcp_meta.call_tool({
                     id = "definitely_no_such_alias",
                     arguments = {},
                 }, root_session)
                 test.is_nil(unknown)
-                test.not_nil(unk_err)
+                test.eq(unk_err, "tool not found: definitely_no_such_alias")
+
+                local scoped = new_session({
+                    access_mode = "any",
+                    scopes = { "state.read" },
+                })
+                local denied, deny_err = mcp_meta.call_tool({
+                    id = "explore_state",
+                    arguments = { operation = "tree", root = "keeper.mcp", depth = 1 },
+                }, scoped)
+                test.is_nil(denied)
+                test.not_nil(deny_err)
+                test.is_nil(tostring(deny_err):find("keeper.state.tools:explore", 1, true))
             end)
         end)
     end)
