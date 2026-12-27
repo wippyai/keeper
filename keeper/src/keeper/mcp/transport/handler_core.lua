@@ -363,7 +363,8 @@ local function terminate_session(req, res, session, runtime)
         res:write_json(jsonrpc_error(nil, -32000, "Mcp-Session-Id required"))
         return
     end
-    if not sessions.terminate(session, session_id, runtime) then
+    local broker_pid = sessions.lookup(session, session_id, runtime)
+    if not broker_pid then
         res:set_status(http.STATUS.NOT_FOUND)
         res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
         return
@@ -375,7 +376,15 @@ local function terminate_session(req, res, session, runtime)
                 session_id = session_id,
                 error = tostring(cleanup_err),
             })
+            res:set_status(http.STATUS.INTERNAL_SERVER_ERROR)
+            res:write_json(jsonrpc_error(nil, -32000, "failed to clean up MCP session state"))
+            return
         end
+    end
+    if not sessions.terminate(session, session_id, runtime) then
+        res:set_status(http.STATUS.NOT_FOUND)
+        res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
+        return
     end
     res:set_status(204)
 end

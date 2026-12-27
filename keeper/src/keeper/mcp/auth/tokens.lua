@@ -3,9 +3,11 @@ local crypto = require("crypto")
 local sql = require("sql")
 local time = require("time")
 local hash = require("hash")
+local logger = require("logger")
 local consts = require("mcp_consts")
 local collections = require("mcp_collections")
 
+local log = logger:named("keeper.mcp.tokens")
 local tokens = {}
 
 -- access_mode values:
@@ -229,6 +231,16 @@ function tokens.list()
     return result, nil
 end
 
+local function rollback_tx(tx, context)
+    local _, rb_err = tx:rollback()
+    if rb_err then
+        log:warn("MCP token transaction rollback failed", {
+            context = context,
+            error = tostring(rb_err),
+        })
+    end
+end
+
 -- Revoke by hashed identifier (as surfaced by tokens.list). Raw tokens are
 -- never recoverable from the DB, so the admin surface identifies rows by
 -- their hash.
@@ -254,12 +266,12 @@ function tokens.revoke(token_hash, revoked_by)
         :exec()
 
     if exec_err then
-        tx:rollback()
+        rollback_tx(tx, "revoke.update")
         db:release()
         return nil, "Revoke failed: " .. tostring(exec_err)
     end
     if not result or tonumber(result.rows_affected or 0) == 0 then
-        tx:rollback()
+        rollback_tx(tx, "revoke.not_found")
         db:release()
         return false, "token not found"
     end
@@ -269,7 +281,7 @@ function tokens.revoke(token_hash, revoked_by)
         :run_with(tx)
         :exec()
     if del_err then
-        tx:rollback()
+        rollback_tx(tx, "revoke.delete_state")
         db:release()
         return nil, "Revoke session cleanup failed: " .. tostring(del_err)
     end
@@ -297,8 +309,49 @@ local function normalize_limit(value)
 end
 
 local function affected_count(res)
-    local n = res and tonumber(res.rows_affected) or nil
-    return n or 0
+    if type(res) ~= "table" then
+        return nil, "database exec returned invalid result metadata"
+    end
+    local n = tonumber(res.rows_affected)
+    if not n or n ~= n or n < 0 or math.floor(n) ~= n then
+        return nil, "database exec returned invalid rows_affected: " .. tostring(res.rows_affected)
+    end
+    return n, nil
+end
+
+local function touch_session_state_on_db(db, key, session_id, min_age, now)
+    local res, exec_err = sql.builder.update("keeper_mcp_session_state")
+        :set_map({ updated_at = now })
+        :where("token = ? AND session_id = ? AND updated_at <= ?", key, session_id, now - min_age)
+        :run_with(db)
+        :exec()
+    if exec_err then return false, "Touch failed: " .. tostring(exec_err) end
+    local count, count_err = affected_count(res)
+    if count_err then return false, "Touch failed: " .. count_err end
+    return count > 0, nil
+end
+
+local function ensure_token_writable(tx, db, key, now)
+    local builder = sql.builder.select("revoked", "expires_at")
+        :from("keeper_mcp_tokens")
+        :where("token = ?", key)
+    if db and type(db.type) == "function" and db:type() == "postgres" then
+        builder = builder:suffix("FOR SHARE")
+    end
+    local rows, qerr = builder:run_with(tx):query()
+    if qerr then return false, "Token state check failed: " .. tostring(qerr) end
+    if not rows or #rows == 0 then
+        return true, nil
+    end
+    local row = rows[1]
+    if tonumber(row.revoked or 0) == 1 then
+        return false, "token revoked"
+    end
+    local exp = tonumber(row.expires_at or 0)
+    if exp and exp > 0 and exp < now then
+        return false, "token expired"
+    end
+    return true, nil
 end
 
 local function delete_session_batch(db, rows, extra_where, extra_args)
@@ -328,7 +381,9 @@ local function delete_session_batch(db, rows, extra_where, extra_args)
             :run_with(db)
             :exec()
         if del_err then return deleted, del_err end
-        deleted = deleted + affected_count(res)
+        local count, count_err = affected_count(res)
+        if count_err then return deleted, count_err end
+        deleted = deleted + count
     end
     return deleted, nil
 end
@@ -352,7 +407,9 @@ local function delete_token_batch(db, rows, extra_where, extra_args)
             :run_with(db)
             :exec()
         if del_err then return deleted, del_err end
-        deleted = deleted + affected_count(res)
+        local count, count_err = affected_count(res)
+        if count_err then return deleted, count_err end
+        deleted = deleted + count
     end
     return deleted, nil
 end
@@ -431,9 +488,11 @@ function tokens.prune_stale(opts)
     end
 
     -- Step C: aged-out revoked or expired tokens whose session state is gone.
+    -- Revocation takes precedence over expiration so a recently revoked token
+    -- with an older expires_at keeps its full token_audit_ttl_seconds window.
     local token_rows, tok_err = sql.builder.select("token")
         :from("keeper_mcp_tokens")
-        :where("((revoked = 1 AND COALESCE(revoked_at, created_at) <= ?) OR (expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?))",
+        :where("((revoked = 1 AND COALESCE(revoked_at, created_at) <= ?) OR (revoked = 0 AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?))",
             audit_cutoff, audit_cutoff)
         :order_by("created_at ASC")
         :limit(limit)
@@ -447,7 +506,7 @@ function tokens.prune_stale(opts)
     local retired_tokens, tok_del_err = delete_token_batch(
         db,
         token_rows or {},
-        "((revoked = 1 AND COALESCE(revoked_at, created_at) <= ?) OR (expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?)) AND NOT EXISTS (SELECT 1 FROM keeper_mcp_session_state s WHERE s.token = keeper_mcp_tokens.token)",
+        "((revoked = 1 AND COALESCE(revoked_at, created_at) <= ?) OR (revoked = 0 AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?)) AND NOT EXISTS (SELECT 1 FROM keeper_mcp_session_state s WHERE s.token = keeper_mcp_tokens.token)",
         { audit_cutoff, audit_cutoff }
     )
     if tok_del_err then
@@ -500,16 +559,34 @@ function tokens.set_active_traits(raw_token, trait_ids)
 
     local db, db_err = sql.get(consts.db_id())
     if db_err then return false, "Database error: " .. tostring(db_err) end
+    local tx, tx_err = db:begin()
+    if tx_err then
+        db:release()
+        return false, "Upsert failed: " .. tostring(tx_err)
+    end
     local now = time.now():unix()
+
+    local writable, write_err = ensure_token_writable(tx, db, key, now)
+    if not writable then
+        rollback_tx(tx, "set_active_traits.guard")
+        db:release()
+        return false, write_err
+    end
 
     local _, exec_err = sql.builder.insert("keeper_mcp_session_state")
         :set_map({ token = key, session_id = "", active_traits = payload, updated_at = now })
         :suffix("ON CONFLICT(token, session_id) DO UPDATE SET active_traits = excluded.active_traits, updated_at = excluded.updated_at")
-        :run_with(db)
+        :run_with(tx)
         :exec()
-    db:release()
+    if exec_err then
+        rollback_tx(tx, "set_active_traits.upsert")
+        db:release()
+        return false, "Upsert failed: " .. tostring(exec_err)
+    end
 
-    if exec_err then return false, "Upsert failed: " .. tostring(exec_err) end
+    local _, commit_err = tx:commit()
+    db:release()
+    if commit_err then return false, "Upsert commit failed: " .. tostring(commit_err) end
     return true, nil
 end
 
@@ -536,10 +613,13 @@ local function read_context(raw_token, session_id)
         local updated_at = tonumber(row.updated_at)
         local now = time.now():unix()
         if updated_at and updated_at <= now - DEFAULT_TOUCH_MIN_AGE_SECONDS then
-            sql.builder.update("keeper_mcp_session_state")
-                :set_map({ updated_at = now })
-                :where("token = ? AND session_id = ? AND updated_at <= ?", key, session_id, now - DEFAULT_TOUCH_MIN_AGE_SECONDS)
-                :run_with(db):exec()
+            local _, touch_err = touch_session_state_on_db(db, key, session_id, DEFAULT_TOUCH_MIN_AGE_SECONDS, now)
+            if touch_err then
+                log:warn("failed to refresh MCP session state liveness on context read", {
+                    session_id = session_id,
+                    error = tostring(touch_err),
+                })
+            end
         end
     end
     db:release()
@@ -552,7 +632,8 @@ end
 local function update_context(raw_token, session_id, set, delete)
     local key, herr = digest(raw_token)
     if herr then return false, herr end
-    local values = { token = key, session_id = session_id, updated_at = time.now():unix() }
+    local now = time.now():unix()
+    local values = { token = key, session_id = session_id, updated_at = now }
     local updates = {}
     for _, field in ipairs({ "overlay_branch", "changeset_id" }) do
         local value = type(set) == "table" and set[field] or nil
@@ -569,12 +650,29 @@ local function update_context(raw_token, session_id, set, delete)
     table.insert(updates, "updated_at = excluded.updated_at")
     local db, db_err = sql.get(consts.db_id())
     if db_err then return false, "Database error: " .. tostring(db_err) end
+    local tx, tx_err = db:begin()
+    if tx_err then
+        db:release()
+        return false, "Upsert failed: " .. tostring(tx_err)
+    end
+    local writable, write_err = ensure_token_writable(tx, db, key, now)
+    if not writable then
+        rollback_tx(tx, "update_context.guard")
+        db:release()
+        return false, write_err
+    end
     local _, exec_err = sql.builder.insert("keeper_mcp_session_state")
         :set_map(values)
         :suffix("ON CONFLICT(token, session_id) DO UPDATE SET " .. table.concat(updates, ", "))
-        :run_with(db):exec()
+        :run_with(tx):exec()
+    if exec_err then
+        rollback_tx(tx, "update_context.upsert")
+        db:release()
+        return false, "Upsert failed: " .. tostring(exec_err)
+    end
+    local _, commit_err = tx:commit()
     db:release()
-    if exec_err then return false, "Upsert failed: " .. tostring(exec_err) end
+    if commit_err then return false, "Upsert commit failed: " .. tostring(commit_err) end
     return true, nil
 end
 
@@ -624,15 +722,10 @@ function tokens.touch_session_state(raw_token, session_id, min_age_seconds, now_
     local db, db_err = sql.get(consts.db_id())
     if db_err then return false, "Database error: " .. tostring(db_err) end
 
-    local res, exec_err = sql.builder.update("keeper_mcp_session_state")
-        :set_map({ updated_at = now })
-        :where("token = ? AND session_id = ? AND updated_at <= ?", key, session_id, now - min_age)
-        :run_with(db)
-        :exec()
+    local touched, touch_err = touch_session_state_on_db(db, key, session_id, min_age, now)
     db:release()
-
-    if exec_err then return false, "Touch failed: " .. tostring(exec_err) end
-    return affected_count(res) > 0, nil
+    if touch_err then return false, touch_err end
+    return touched, nil
 end
 
 -- Existing credential-level accessors retain their unassigned state. Dispatch

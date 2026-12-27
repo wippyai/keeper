@@ -88,11 +88,13 @@ entries:
     modules:
       - http
       - json
+      - logger
       - process
     imports:
       mcp_auth: keeper.mcp.auth:auth
       mcp_consts: keeper.mcp:consts
       mcp_sessions: keeper.mcp.transport:sessions
+      mcp_tokens: keeper.mcp.auth:tokens
     
   # keeper.mcp.transport:handler
   - name: handler
