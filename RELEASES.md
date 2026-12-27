@@ -1,5 +1,19 @@
 # Release Notes
 
+## keeper/keeper 0.5.146
+
+Internal errors are logged server-side and HTTP 500 API responses are redacted.
+State reconciliation now delta-reconciles from the last synced snapshot without
+loading chunk content, bounds the materialize `header_cache`, and guards
+missing `content_hash` entries.
+
+MCP session state is now cleaned up immediately on `DELETE /keeper-mcp/` and
+token revocation, refreshed with throttled liveness writes on active reads and
+binds, and pruned alongside stale MCP tokens in bounded batches during central
+housekeeping. The `call_tool` meta-tool now resolves unique `meta.llm_alias`
+names in addition to canonical registry IDs while enforcing session trait
+authorization before constructing error responses.
+
 ## keeper/keeper 0.5.145
 
 Hub dependency inventory now includes the deployment root module when
