@@ -223,7 +223,7 @@ entries:
       api_http: keeper.hub.api:http
     method: handler
     pool:
-      size: 2
+      size: 6
     
   # keeper.hub.api:list_versions.endpoint
   - name: list_versions.endpoint
