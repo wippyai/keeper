@@ -8621,14 +8621,40 @@ local function define_tests()
                 test.eq(gov_state.last_options.user_id, "admin-1")
                 test.eq(gov_state.last_changeset[1].kind, "entry.create")
                 test.eq(gov_state.last_changeset[1].entry.id, "app.deps:terminal")
-                test.eq(#sent, 2)
+                test.eq(#sent, 12)
                 local started = sent[1] :: any
-                local finished = sent[2] :: any
+                local finished = sent[12] :: any
                 test.eq(started.payload.event, hub.EVENTS.INSTALL_STARTED)
                 test.eq(started.payload.data.operation_id, "op-1")
+                test.eq(started.payload.data.total_steps, 5)
                 test.eq(finished.payload.event, hub.EVENTS.INSTALL_FINISHED)
                 test.eq(finished.payload.data.operation_id, "op-1")
                 test.eq(finished.payload.data.dependency.component, "wippy/terminal")
+
+                local step_events = {}
+                for i = 2, 11 do
+                    local item = sent[i] :: any
+                    test.eq(item.payload.event, hub.EVENTS.INSTALL_STEP)
+                    test.eq(item.payload.data.operation_id, "op-1")
+                    test.eq(item.payload.data.phase, "forward")
+                    test.eq(item.payload.data.dependency.component, "wippy/terminal")
+                    test.not_nil(item.payload.data.label)
+                    table.insert(step_events,
+                        tostring(item.payload.data.index) .. "/" .. tostring(item.payload.data.total)
+                        .. ":" .. tostring(item.payload.data.step) .. ":" .. tostring(item.payload.data.status))
+                end
+                test.eq(table.concat(step_events, ","), table.concat({
+                    "1/5:pre_apply_validate:running",
+                    "1/5:pre_apply_validate:ok",
+                    "2/5:governance_apply:running",
+                    "2/5:governance_apply:ok",
+                    "3/5:migrations_up:running",
+                    "3/5:migrations_up:ok",
+                    "4/5:bootloaders_run:running",
+                    "4/5:bootloaders_run:ok",
+                    "5/5:services_check:running",
+                    "5/5:services_check:ok",
+                }, ","))
             end)
 
             it("publishes the planner install payload parameters", function()
@@ -8892,13 +8918,211 @@ local function define_tests()
                 test.eq(migration_call.id, hub.MIGRATION_HANDLER_FN)
 
                 local failed_event
+                local step_trace = {}
+                local rollback_events = {}
+                local failed_count = 0
                 for _, item in ipairs(sent) do
                     if item.payload and item.payload.event == hub.EVENTS.INSTALL_FAILED then
                         failed_event = item.payload
+                        failed_count = failed_count + 1
+                    elseif item.payload and item.payload.event == hub.EVENTS.INSTALL_STEP then
+                        test.eq(item.payload.data.operation_id, "op-1")
+                        test.eq(item.payload.data.dependency.component, "wippy/foo")
+                        if item.payload.data.step == "restore_registry_version" then
+                            table.insert(rollback_events, item.payload.data)
+                        end
+                        table.insert(step_trace, tostring(item.payload.data.step) .. ":" .. tostring(item.payload.data.status))
                     end
                 end
                 test.not_nil(failed_event)
+                test.eq(failed_count, 1)
+                test.eq(#rollback_events, 2)
+                test.eq((rollback_events[1] :: any).phase, "rollback")
+                test.eq((rollback_events[1] :: any).scope, "registry")
+                test.eq((rollback_events[2] :: any).phase, "rollback")
+                test.eq((rollback_events[2] :: any).scope, "registry")
+                test.eq((sent[#sent] :: any).payload.event, hub.EVENTS.INSTALL_FAILED)
                 test.eq(failed_event.data.rollback.version, 77)
+                test.eq(table.concat(step_trace, ","), table.concat({
+                    "pre_apply_validate:running",
+                    "pre_apply_validate:ok",
+                    "governance_apply:running",
+                    "governance_apply:ok",
+                    "migrations_up:running",
+                    "migrations_up:failed",
+                    "restore_registry_version:running",
+                    "restore_registry_version:ok",
+                }, ","))
+            end)
+
+            it("emits ordered step progress events during install_batch", function()
+                local sent = {}
+                local gov_state = ({ current_version = 12 }) :: any
+                local gov = fake_governance(gov_state)
+                local svc = hub.new({
+                    registry = fake_registry(fixture_entries()),
+                    uuid = { v7 = function() return "op-batch-1" end },
+                    process = fake_process(sent),
+                    governance = gov,
+                    planner = {
+                        plan_install = function()
+                            local e1 = hub.build_dependency_entry({ component = "wippy/alpha", version = ">=0.1.0" })
+                            local e2 = hub.build_dependency_entry({ component = "wippy/beta", version = ">=0.2.0" })
+                            return {
+                                applicable = true,
+                                plans = {
+                                    { dependency = hub.dependency_summary(e1), applicable = true, requirements = {}, missing_requirements = {}, install_payload = { component = "wippy/alpha", version = ">=0.1.0" } },
+                                    { dependency = hub.dependency_summary(e2), applicable = true, requirements = {}, missing_requirements = {}, install_payload = { component = "wippy/beta", version = ">=0.2.0" } },
+                                },
+                                install_payload = {
+                                    dependencies = {
+                                        { id = e1.id, component = "wippy/alpha", version = ">=0.1.0" },
+                                        { id = e2.id, component = "wippy/beta", version = ">=0.2.0" },
+                                    },
+                                    migration_policy = "none",
+                                },
+                            }, nil
+                        end,
+                        validate_migration_policy = function() return "none", nil end,
+                    },
+                }) :: any
+
+                local out, err = svc:install_batch({
+                    dependencies = {
+                        { component = "wippy/alpha", version = ">=0.1.0" },
+                        { component = "wippy/beta", version = ">=0.2.0" },
+                    },
+                    migration_policy = "none",
+                }, { actor_id = "admin-1" })
+
+                test.is_nil(err)
+                test.eq(out.operation_id, "op-batch-1")
+                test.eq(gov_state.publish_calls, 1)
+                test.eq(#sent, 10)
+                test.eq((sent[1] :: any).payload.event, hub.EVENTS.INSTALL_STARTED)
+                test.eq((sent[1] :: any).payload.data.total_steps, 4)
+                test.eq(#((sent[1] :: any).payload.data.dependencies), 2)
+                test.eq((sent[10] :: any).payload.event, hub.EVENTS.INSTALL_FINISHED)
+                local steps = {}
+                for i = 2, 9 do
+                    local item = sent[i] :: any
+                    test.eq(item.payload.event, hub.EVENTS.INSTALL_STEP)
+                    test.eq(item.payload.data.operation_id, "op-batch-1")
+                    test.eq(item.payload.data.phase, "forward")
+                    test.eq(#item.payload.data.dependencies, 2)
+                    table.insert(steps, tostring(item.payload.data.index) .. "/" .. tostring(item.payload.data.total) .. ":" .. tostring(item.payload.data.step) .. ":" .. tostring(item.payload.data.status))
+                end
+                test.eq(table.concat(steps, ","), table.concat({
+                    "1/4:pre_apply_validate:running",
+                    "1/4:pre_apply_validate:ok",
+                    "2/4:governance_apply:running",
+                    "2/4:governance_apply:ok",
+                    "3/4:bootloaders_run:running",
+                    "3/4:bootloaders_run:ok",
+                    "4/4:services_check:running",
+                    "4/4:services_check:ok",
+                }, ","))
+            end)
+
+            it("completes rollback even when process.registry.lookup throws during progress emission", function()
+                local gov_state = ({ current_version = 77 }) :: any
+                local registry, gov = applied_registry(fixture_entries(), gov_state, {})
+                local svc = hub.new({
+                    registry = registry,
+                    sql = fake_sql({}),
+                    governance = gov,
+                    uuid = fake_uuid(),
+                    planner = no_requirements_planner(),
+                    process = {
+                        registry = {
+                            lookup = function() error("relay registry exploded") end,
+                        },
+                        send = function() return true end,
+                    },
+                    funcs = {
+                        new = function()
+                            return {
+                                call = function() return nil, "migration boom" end,
+                            }, nil
+                        end,
+                    },
+                }) :: any
+
+                local out, err = svc:install({
+                    component = "wippy/foo",
+                    version = "v1.2.3",
+                    migration_policy = "up",
+                }, { actor_id = "admin-1" })
+
+                test.is_nil(out)
+                test.not_nil(err)
+                test.eq(err_code(err), "MIGRATIONS_FAILED")
+                test.eq(gov_state.restore_calls, 1)
+                test.eq(gov_state.restored_version, 77)
+            end)
+
+            it("emits restore_registry_version:failed when rollback fails and skips rollback on governance failure", function()
+                local sent_fail = {}
+                local gov_state = ({ current_version = 88, restore_error = "restore denied" }) :: any
+                local registry, gov = applied_registry(fixture_entries(), gov_state, {})
+                local svc = hub.new({
+                    registry = registry,
+                    sql = fake_sql({}),
+                    governance = gov,
+                    uuid = fake_uuid(),
+                    planner = no_requirements_planner(),
+                    process = fake_process(sent_fail),
+                    funcs = { new = function() return { call = function() return nil, "migration boom" end }, nil end },
+                }) :: any
+                local out, err = svc:install({ component = "wippy/foo", version = "v1.2.3", migration_policy = "up" }, { actor_id = "admin-1" })
+                test.is_nil(out)
+                test.eq(err_code(err), "ROLLBACK_FAILED")
+                local trace = {}
+                for _, item in ipairs(sent_fail) do
+                    if item.payload and item.payload.event == hub.EVENTS.INSTALL_STEP then
+                        table.insert(trace, tostring(item.payload.data.step) .. ":" .. tostring(item.payload.data.status))
+                    end
+                end
+                test.eq(table.concat(trace, ","), table.concat({
+                    "pre_apply_validate:running",
+                    "pre_apply_validate:ok",
+                    "governance_apply:running",
+                    "governance_apply:ok",
+                    "migrations_up:running",
+                    "migrations_up:failed",
+                    "restore_registry_version:running",
+                    "restore_registry_version:failed",
+                }, ","))
+                test.eq((sent_fail[#sent_fail] :: any).payload.event, hub.EVENTS.INSTALL_FAILED)
+
+                local sent_gov_fail = {}
+                local gov2_state = ({ current_version = 88, publish_error = "gov refused" }) :: any
+                local svc2 = hub.new({
+                    registry = fake_registry(fixture_entries()),
+                    governance = fake_governance(gov2_state),
+                    uuid = fake_uuid(),
+                    planner = no_requirements_planner(),
+                    process = fake_process(sent_gov_fail),
+                }) :: any
+                local out2, err2 = svc2:install({ component = "wippy/terminal", version = ">=v1.0.0", migration_policy = "none" }, { actor_id = "admin-1" })
+                test.is_nil(out2)
+                test.not_nil(err2)
+                test.eq(#sent_gov_fail, 6)
+                test.eq((sent_gov_fail[1] :: any).payload.event, hub.EVENTS.INSTALL_STARTED)
+                local gov_trace = {}
+                for i = 2, 5 do
+                    local item = sent_gov_fail[i] :: any
+                    test.eq(item.payload.event, hub.EVENTS.INSTALL_STEP)
+                    test.eq(item.payload.data.phase, "forward")
+                    table.insert(gov_trace, tostring(item.payload.data.step) .. ":" .. tostring(item.payload.data.status))
+                end
+                test.eq(table.concat(gov_trace, ","), table.concat({
+                    "pre_apply_validate:running",
+                    "pre_apply_validate:ok",
+                    "governance_apply:running",
+                    "governance_apply:failed",
+                }, ","))
+                test.eq((sent_gov_fail[6] :: any).payload.event, hub.EVENTS.INSTALL_FAILED)
             end)
 
             it("does not publish when install migrations need a rollback snapshot but snapshot fails", function()

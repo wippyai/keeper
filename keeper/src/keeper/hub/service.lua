@@ -74,6 +74,7 @@ M.USER_HUB_PREFIX = "user."
 M.EVENT_TOPIC = "keeper.hub"
 M.EVENTS = {
     INSTALL_STARTED = "hub.install.started",
+    INSTALL_STEP = "hub.install.step",
     INSTALL_FINISHED = "hub.install.finished",
     INSTALL_FAILED = "hub.install.failed",
     UNINSTALL_STARTED = "hub.uninstall.started",
@@ -290,7 +291,10 @@ function Service:emit_user_event(actor_id, event, data)
         return false, "process registry unavailable"
     end
 
-    local pid, lookup_err = self.process.registry.lookup(M.USER_HUB_PREFIX .. tostring(actor_id))
+    local lookup_ok, pid, lookup_err = pcall(function()
+        return self.process.registry.lookup(M.USER_HUB_PREFIX .. tostring(actor_id))
+    end)
+    if not lookup_ok then return false, tostring(pid) end
     if not pid then return false, lookup_err or "user hub not active" end
 
     local payload = {
@@ -1268,14 +1272,22 @@ function Service:apply_install_batch(args, opts, batch, single_plan, confirmed_r
 
     local operation_id = self:new_operation_id()
     payload.operation_id = operation_id
+    local steps = install_steps(baseline_version, bootloader_data)
     self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_STARTED, operation_id, {
         dependency = payload.dependency,
         dependencies = payload.dependencies,
         migration_policy = payload.migration_policy,
+        total_steps = #steps,
     })
 
-    local ledger = step_runner.run(install_steps(baseline_version, bootloader_data),
-        { execute = self:install_step_dispatch(opts) })
+    local ledger = step_runner.run(steps, {
+        execute = self:install_step_dispatch(opts, {
+            operation_id = operation_id,
+            total = #steps,
+            dependency = payload.dependency,
+            dependencies = payload.dependencies,
+        }),
+    })
     if not ledger.success then
         return self:install_failure(ledger, payload, {
             operation_id = operation_id,
@@ -1787,7 +1799,7 @@ local function registry_restore_first(execution)
     return ordered
 end
 
-function Service:install_step_dispatch(opts)
+function Service:install_step_dispatch(opts, progress_ctx)
     local svc = self
     -- The registry version the governance apply committed; migrations select
     -- from a snapshot at or after it. A publish that changed nothing commits no
@@ -1795,7 +1807,23 @@ function Service:install_step_dispatch(opts)
     local applied_version
     -- The services that ran before the apply; the last step compares with them.
     local services_before
-    return function(step)
+    local step_index = 0
+
+    local function emit_step(step, index, status)
+        if not progress_ctx then return end
+        svc:emit_operation(opts.actor_id, M.EVENTS.INSTALL_STEP, progress_ctx.operation_id, {
+            phase = "forward",
+            step = step.op,
+            label = step.label,
+            index = index,
+            total = progress_ctx.total,
+            status = status,
+            dependency = progress_ctx.dependency,
+            dependencies = progress_ctx.dependencies,
+        })
+    end
+
+    local function execute_step(step)
         local op = step.op
         if op == "pre_apply_validate" then
             local result, validation_err = svc:validate_planned_entries(
@@ -1871,6 +1899,14 @@ function Service:install_step_dispatch(opts)
             return { op = op, label = step.label, result = { stopped = stopped } }
         end
         return { op = op, label = step.label, error = err("INTERNAL", "unknown install step: " .. tostring(op)) }
+    end
+
+    return function(step)
+        step_index = step_index + 1
+        emit_step(step, step_index, "running")
+        local outcome = execute_step(step)
+        emit_step(step, step_index, outcome.error ~= nil and "failed" or "ok")
+        return outcome
     end
 end
 
@@ -1983,13 +2019,20 @@ function Service:install(args, opts)
 
     local operation_id = self:new_operation_id()
     payload.operation_id = operation_id
+    local steps = install_steps(baseline_version, bootloader_data)
     self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_STARTED, operation_id, {
         dependency = payload.dependency,
         migration_policy = payload.migration_policy,
+        total_steps = #steps,
     })
 
-    local ledger = step_runner.run(install_steps(baseline_version, bootloader_data),
-        { execute = self:install_step_dispatch(opts) })
+    local ledger = step_runner.run(steps, {
+        execute = self:install_step_dispatch(opts, {
+            operation_id = operation_id,
+            total = #steps,
+            dependency = payload.dependency,
+        }),
+    })
 
     if not ledger.success then
         return self:install_failure(ledger, payload, {
@@ -2047,6 +2090,7 @@ function Service:install_failure(ledger, payload, ctx, opts)
         payload.execution = self:project_ledger(ledger, nil)
         self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_FAILED, ctx.operation_id, {
             dependency = payload.dependency,
+            dependencies = payload.dependencies,
             error = error_summary(failed_err),
             execution = payload.execution,
         })
@@ -2064,13 +2108,34 @@ function Service:install_failure(ledger, payload, ctx, opts)
         local services_err = err(err_code_of(failed_err), failed_err:message(), details)
         self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_FAILED, ctx.operation_id, {
             dependency = payload.dependency,
+            dependencies = payload.dependencies,
             error = error_summary(services_err),
             execution = payload.execution,
         })
         return nil, services_err
     end
 
-    local rollback_ledger = step_runner.reverse(registry_restore_first(ledger.execution),
+    local rollback_candidates = registry_restore_first(ledger.execution)
+    local has_rollback = false
+    for _, row in ipairs(rollback_candidates) do
+        if type(row.inverse) == "table" and row.inverse.op == "restore_registry_version" then
+            has_rollback = true
+            break
+        end
+    end
+    if has_rollback then
+        self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_STEP, ctx.operation_id, {
+            phase = "rollback",
+            scope = "registry",
+            step = "restore_registry_version",
+            label = "rollback",
+            status = "running",
+            dependency = payload.dependency,
+            dependencies = payload.dependencies,
+        })
+    end
+
+    local rollback_ledger = step_runner.reverse(rollback_candidates,
         { execute = self:install_rollback_dispatch() })
     local restore = self:find_rollback_row(rollback_ledger, "restore_registry_version")
     payload.rollback = restore and restore.result or nil
@@ -2078,6 +2143,17 @@ function Service:install_failure(ledger, payload, ctx, opts)
     payload.execution = self:project_ledger(ledger, rollback_ledger)
 
     local restore_ok = restore ~= nil and restore.result ~= nil and restore.error == nil
+    if has_rollback then
+        self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_STEP, ctx.operation_id, {
+            phase = "rollback",
+            scope = "registry",
+            step = "restore_registry_version",
+            label = "rollback",
+            status = restore_ok and "ok" or "failed",
+            dependency = payload.dependency,
+            dependencies = payload.dependencies,
+        })
+    end
     local apply_result = self:ledger_result(ledger, "governance_apply")
     local post_apply = POST_APPLY_FAILURES[tostring(failed_op)] :: PostApplyFailure?
     local failure_err
@@ -2110,6 +2186,7 @@ function Service:install_failure(ledger, payload, ctx, opts)
 
     self:emit_operation(opts.actor_id, M.EVENTS.INSTALL_FAILED, ctx.operation_id, {
         dependency = payload.dependency,
+        dependencies = payload.dependencies,
         error = error_summary(failure_err),
         rollback = payload.rollback,
         rollback_error = payload.rollback_error,
