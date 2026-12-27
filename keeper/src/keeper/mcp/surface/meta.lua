@@ -286,6 +286,37 @@ function M.call_tool(args, session)
     end
 
     local entry, rerr = registry.get(id)
+    if not entry and not id:find(":", 1, true) then
+        -- Accept a unique llm_alias as well as canonical registry IDs so callers
+        -- switching between KickSide MCP and Keeper MCP work seamlessly.
+        -- Filter through mcp_traits.tool_allowed BEFORE returning errors so
+        -- unauthorized canonical registry IDs are never disclosed.
+        local matches, find_err = registry.find({
+            ["meta.type"] = TOOL_META_TYPE,
+            ["meta.llm_alias"] = id,
+        })
+        if find_err then
+            return nil, "tool lookup failed: " .. tostring(find_err)
+        end
+        local allowed_matches = {}
+        for _, m in ipairs(type(matches) == "table" and matches or {}) do
+            local ok_allow = mcp_traits.tool_allowed(session, m.id)
+            if ok_allow then
+                table.insert(allowed_matches, m)
+            end
+        end
+        if #allowed_matches == 1 then
+            entry = allowed_matches[1]
+            id = entry.id
+        elseif #allowed_matches > 1 then
+            local ids = {}
+            for _, m in ipairs(allowed_matches) do table.insert(ids, tostring(m.id)) end
+            table.sort(ids)
+            return nil, "ambiguous tool alias '" .. id .. "'; specify canonical id: " .. table.concat(ids, ", ")
+        else
+            return nil, "tool not found: " .. id
+        end
+    end
     if not entry then
         return nil, rerr or ("tool not found: " .. id)
     end

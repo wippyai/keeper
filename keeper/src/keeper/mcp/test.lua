@@ -3770,6 +3770,37 @@ local function define_tests()
                 test.is_nil(err)
                 test.not_nil(result)
             end)
+
+            it("call_tool resolves a unique llm_alias and still enforces session tool filters", function()
+                local root_session = new_session({ access_mode = "any", scopes = { "mcp.root" } })
+                local result, err = mcp_meta.call_tool({
+                    id = "explore_state",
+                    arguments = { operation = "tree", root = "keeper.mcp", depth = 1 },
+                }, root_session)
+                test.is_nil(err)
+                test.not_nil(result)
+
+                local restricted = new_session({
+                    access_mode = "any",
+                    scopes = { "state.read" },
+                    tool_filter = { "keeper.hub.tools:*" },
+                })
+                local denied, deny_err = mcp_meta.call_tool({
+                    id = "explore_state",
+                    arguments = { operation = "tree", root = "keeper.mcp", depth = 1 },
+                }, restricted)
+                test.is_nil(denied)
+                test.not_nil(deny_err)
+                test.is_nil(tostring(deny_err):find("keeper.state.tools:explore", 1, true),
+                    "alias denial must not leak unauthorized canonical registry id")
+
+                local unknown, unk_err = mcp_meta.call_tool({
+                    id = "definitely_no_such_alias",
+                    arguments = {},
+                }, root_session)
+                test.is_nil(unknown)
+                test.not_nil(unk_err)
+            end)
         end)
     end)
 end
