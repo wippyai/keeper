@@ -13,10 +13,14 @@
 
 local http = require("http")
 local json = require("json")
+local logger = require("logger")
 
 local auth = require("mcp_auth")
 local consts = require("mcp_consts")
 local sessions = require("mcp_sessions")
+local mcp_tokens = require("mcp_tokens")
+
+local log = logger:named("keeper.mcp.transport.get")
 
 local function write_error(res, status, message)
     res:set_status(status)
@@ -42,6 +46,15 @@ local function serve_get(req, res, session, runtime)
     if not broker_pid then
         write_error(res, http.STATUS.NOT_FOUND, "MCP session not found")
         return
+    end
+    if session and session.token and session.token ~= "" then
+        local _, touch_err = mcp_tokens.touch_session_state(session.token, session_id)
+        if touch_err then
+            log:warn("failed to touch MCP session state on SSE stream", {
+                session_id = session_id,
+                error = tostring(touch_err),
+            })
+        end
     end
 
     local relay = {

@@ -68,6 +68,7 @@ entries:
       - sql
       - time
       - hash
+      - logger
     imports:
       mcp_consts: keeper.mcp:consts
       mcp_collections: keeper.mcp.auth:collections

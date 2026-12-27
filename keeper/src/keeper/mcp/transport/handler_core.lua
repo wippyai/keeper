@@ -266,6 +266,15 @@ local function bind_session(req, res, method, session, msg_id, runtime, identity
                 create_err or "MCP session creation failed"))
             return false
         end
+        if session and session.token and session.token ~= "" then
+            local _, init_err = mcp_tokens.init_session_state(session.token, created_id)
+            if init_err then
+                sessions.terminate(session, created_id, runtime)
+                res:set_status(http.STATUS.INTERNAL_SERVER_ERROR)
+                res:write_json(jsonrpc_error(msg_id, -32000, "MCP session state initialization failed"))
+                return false
+            end
+        end
         session.mcp_session_id = created_id
         res:set_header("Mcp-Session-Id", created_id)
         return true
@@ -363,7 +372,8 @@ local function terminate_session(req, res, session, runtime)
         res:write_json(jsonrpc_error(nil, -32000, "Mcp-Session-Id required"))
         return
     end
-    if not sessions.terminate(session, session_id, runtime) then
+    local broker_pid = sessions.lookup(session, session_id, runtime)
+    if not broker_pid then
         res:set_status(http.STATUS.NOT_FOUND)
         res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
         return
@@ -375,7 +385,15 @@ local function terminate_session(req, res, session, runtime)
                 session_id = session_id,
                 error = tostring(cleanup_err),
             })
+            res:set_status(http.STATUS.INTERNAL_SERVER_ERROR)
+            res:write_json(jsonrpc_error(nil, -32000, "failed to clean up MCP session state"))
+            return
         end
+    end
+    if not sessions.terminate(session, session_id, runtime) then
+        res:set_status(http.STATUS.NOT_FOUND)
+        res:write_json(jsonrpc_error(nil, -32000, "MCP session not found"))
+        return
     end
     res:set_status(204)
 end

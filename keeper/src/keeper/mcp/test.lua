@@ -363,9 +363,12 @@ local function define_tests()
                 local sid_2 = string.rep("2", 64)
 
                 test.is_true((mcp_tokens.set_active_traits(tok.token, { "trait-a" })))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_1)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_2)))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_1, { overlay_branch = "ws/1" })))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_2, { overlay_branch = "ws/2" })))
                 test.is_true((mcp_tokens.set_active_traits(sibling.token, { "trait-s" })))
+                test.is_true((mcp_tokens.init_session_state(sibling.token, sid_1)))
                 test.is_true((mcp_tokens.update_session_context(sibling.token, sid_1, { overlay_branch = "ws/s" })))
 
                 local digest = hash.sha256(tok.token)
@@ -481,6 +484,8 @@ local function define_tests()
                 local sid_a = string.rep("a", 64)
                 local sid_b = string.rep("b", 64)
                 test.is_true((mcp_tokens.set_active_traits(tok.token, { "t-keep" })))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_a)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_b)))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_a, { overlay_branch = "ws/a" })))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_b, { overlay_branch = "ws/b" })))
 
@@ -512,6 +517,15 @@ local function define_tests()
                 local orphan_hash = hash.sha256(orphan_raw)
 
                 local active_perm = create_token({ label = "prune-active-perm-" .. uuid.v4(), scopes = { "registry.read" } })
+                -- Drain any leftover stale rows from prior tests so we assert exact counts below.
+                local _, drain_err = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    token_audit_ttl_seconds = audit_ttl,
+                    limit = 500,
+                })
+                test.is_nil(drain_err)
+
                 local active_exp = create_token({ label = "prune-active-exp-" .. uuid.v4(), scopes = { "registry.read" }, expires_at = now + 3600 })
                 local rev_recent = create_token({ label = "prune-rev-recent-" .. uuid.v4(), scopes = { "registry.read" } })
                 local exp_recent = create_token({ label = "prune-exp-recent-" .. uuid.v4(), scopes = { "registry.read" }, expires_at = now - 10 })
@@ -597,9 +611,9 @@ local function define_tests()
                 })
                 test.is_nil(perr)
                 test.not_nil(res)
-                test.is_true(res.orphaned_sessions >= 8, "expected orphaned_sessions >= 8, got " .. tostring(res.orphaned_sessions))
-                test.is_true(res.idle_sessions >= 2, "expected idle_sessions >= 2, got " .. tostring(res.idle_sessions))
-                test.is_true(res.retired_tokens >= 3, "expected retired_tokens >= 3, got " .. tostring(res.retired_tokens))
+                test.eq(res.orphaned_sessions, 8, "expected exact orphaned_sessions == 8")
+                test.eq(res.idle_sessions, 2, "expected exact idle_sessions == 2")
+                test.eq(res.retired_tokens, 3, "expected exact retired_tokens == 3")
 
                 db = open_db()
                 -- Preserved tokens & rows
@@ -674,6 +688,152 @@ local function define_tests()
                 test.eq(b3.idle_sessions, 0)
             end)
 
+            it("prune_stale preserves a recently revoked token even when expires_at is past audit_ttl", function()
+                local now = time.now():unix()
+                local audit_ttl = 30 * 86400
+                local tok = create_token({
+                    label = "revoked-after-old-expiry-" .. uuid.v4(),
+                    scopes = { "registry.read" },
+                    access_mode = "any",
+                    expires_at = now - audit_ttl - 5000,
+                })
+                local h = hash.sha256(tok.token)
+                local ok_rev, rev_err = mcp_tokens.revoke(h, "auditor")
+                test.is_true(ok_rev)
+                test.is_nil(rev_err)
+
+                -- Force expires_at far in the past while keeping revoked_at recent (now - 60)
+                local db = open_db()
+                sql.builder.update("keeper_mcp_tokens")
+                    :set_map({ expires_at = now - audit_ttl - 5000, revoked = 1, revoked_at = now - 60 })
+                    :where("token = ?", h)
+                    :run_with(db):exec()
+                db:release()
+
+                local res, perr = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = 7 * 86400,
+                    token_audit_ttl_seconds = audit_ttl,
+                    limit = 500,
+                })
+                test.is_nil(perr)
+                test.not_nil(res)
+
+                db = open_db()
+                local rows, qerr = sql.builder.select("COUNT(*) AS n")
+                    :from("keeper_mcp_tokens")
+                    :where("token = ?", h)
+                    :run_with(db):query()
+                db:release()
+                test.is_nil(qerr)
+                test.eq(tonumber(rows[1].n), 1, "recently revoked token must keep its revocation audit window despite old expires_at")
+            end)
+
+            it("set_active_traits and update_session_context refuse writes after token revocation", function()
+                local tok = create_token({
+                    label = "revoke-write-guard-" .. uuid.v4(),
+                    scopes = { "registry.read" },
+                    access_mode = "any",
+                })
+                local h = hash.sha256(tok.token)
+                local sid = string.rep("f", 64)
+                test.is_true((mcp_tokens.revoke(h, "admin")))
+
+                local ok_t, err_t = mcp_tokens.set_active_traits(tok.token, { "trait-after-revoke" })
+                test.is_false(ok_t)
+                test.contains(tostring(err_t), "revoked")
+
+                local ok_c, err_c = mcp_tokens.update_session_context(tok.token, sid, { overlay_branch = "ws/late" })
+                test.is_false(ok_c)
+                test.contains(tostring(err_c), "revoked")
+
+                -- Unknown/pruned token must also be refused so orphaned rows cannot be recreated
+                local ghost_tok = "kpr_ghost_" .. uuid.v4()
+                local ok_gt, err_gt = mcp_tokens.set_active_traits(ghost_tok, { "trait-orphan" })
+                test.is_false(ok_gt)
+                test.contains(tostring(err_gt), "token not found")
+                local ok_gc, err_gc = mcp_tokens.update_session_context(ghost_tok, sid, { overlay_branch = "ws/orphan" })
+                test.is_false(ok_gc)
+                test.contains(tostring(err_gc), "token not found")
+
+                local db = open_db()
+                local rows, qerr = sql.builder.select("COUNT(*) AS n")
+                    :from("keeper_mcp_session_state")
+                    :where("token = ?", h)
+                    :run_with(db):query()
+                db:release()
+                test.is_nil(qerr)
+                test.eq(tonumber(rows[1].n), 0, "revoked token must not gain resurrected session_state rows")
+            end)
+
+            it("prune_stale refreshes live sessions so they do not starve idle sessions past LIMIT", function()
+                local now = time.now():unix()
+                local session_ttl = 7 * 86400
+                local tok = create_token({
+                    label = "live-sse-keep-" .. uuid.v4(),
+                    scopes = { "registry.read" },
+                    access_mode = "any",
+                })
+                local h = hash.sha256(tok.token)
+                local sid_live = string.rep("e", 64)
+                local sid_idle = string.rep("d", 64)
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_live)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_idle)))
+                test.is_true((mcp_tokens.update_session_context(tok.token, sid_live, { overlay_branch = "ws/sse" })))
+                test.is_true((mcp_tokens.update_session_context(tok.token, sid_idle, { overlay_branch = "ws/idle" })))
+
+                -- Make sid_live OLDER than sid_idle so limit=1 encounters sid_live first.
+                local db = open_db()
+                local _, uerr1 = sql.builder.update("keeper_mcp_session_state")
+                    :set_map({ updated_at = now - session_ttl - 7200 })
+                    :where("token = ? AND session_id = ?", h, sid_live)
+                    :run_with(db):exec()
+                local _, uerr2 = sql.builder.update("keeper_mcp_session_state")
+                    :set_map({ updated_at = now - session_ttl - 3600 })
+                    :where("token = ? AND session_id = ?", h, sid_idle)
+                    :run_with(db):exec()
+                db:release()
+                test.is_nil(uerr1)
+                test.is_nil(uerr2)
+
+                -- Pass 1 (limit=1): encounters live session first, refreshes its updated_at instead of deleting.
+                local res_live, err_live = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    limit = 1,
+                    is_live_session = function(th, sid) return th == h and sid == sid_live end,
+                })
+                test.is_nil(err_live)
+                test.eq(res_live.idle_sessions, 0)
+
+                -- Pass 2 (limit=1): because sid_live was refreshed out of the stale window, sid_idle is now pruned!
+                local res_next, err_next = mcp_tokens.prune_stale({
+                    now_unix = now,
+                    session_ttl_seconds = session_ttl,
+                    limit = 1,
+                    is_live_session = function(th, sid) return th == h and sid == sid_live end,
+                })
+                test.is_nil(err_next)
+                test.eq(res_next.idle_sessions, 1)
+
+                db = open_db()
+                local live_rows, live_qerr = sql.builder.select("overlay_branch", "updated_at")
+                    :from("keeper_mcp_session_state")
+                    :where("token = ? AND session_id = ?", h, sid_live)
+                    :run_with(db):query()
+                local idle_rows, idle_qerr = sql.builder.select("COUNT(*) AS n")
+                    :from("keeper_mcp_session_state")
+                    :where("token = ? AND session_id = ?", h, sid_idle)
+                    :run_with(db):query()
+                db:release()
+                test.is_nil(live_qerr)
+                test.is_nil(idle_qerr)
+                test.eq(#live_rows, 1)
+                test.eq(live_rows[1].overlay_branch, "ws/sse")
+                test.eq(tonumber(live_rows[1].updated_at), now)
+                test.eq(tonumber(idle_rows[1].n), 0, "newer idle session must not be starved behind older live session")
+            end)
+
             it("prune_stale chunks batched deletes across >100 rows cleanly", function()
                 local now = time.now():unix()
                 local session_ttl = 7 * 86400
@@ -731,6 +891,9 @@ local function define_tests()
                 local sid_ctx = string.rep("8", 64)
                 local sid_stale = string.rep("9", 64)
 
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_touch)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_ctx)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, sid_stale)))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_touch, { overlay_branch = "ws/touch" })))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_ctx, { overlay_branch = "ws/ctx" })))
                 test.is_true((mcp_tokens.update_session_context(tok.token, sid_stale, { overlay_branch = "ws/stale" })))
@@ -1757,8 +1920,8 @@ local function define_tests()
                     "handler_get hands the connection off via X-SSE-Relay; without sse_relay on the router nothing consumes it")
             end)
 
-            local function get_fixture(session_ids)
-                local token_session = { token_hash = "test-token-hash", label = "test", identity = ADMIN_USER }
+            local function get_fixture(session_ids, token_hash_override)
+                local token_session = { token_hash = token_hash_override or "test-token-hash", label = "test", identity = ADMIN_USER }
                 local registry_names = {}
                 for _, id in ipairs(session_ids) do
                     registry_names[mcp_consts.SSE_BROKER_NAME_PREFIX .. token_session.token_hash .. "." .. id] = "broker-" .. id
@@ -2900,26 +3063,66 @@ local function define_tests()
                 test.eq(repeated.status, 404)
             end)
 
-            it("DELETE removes only the terminated session_state row and preserves default and sibling rows", function()
+            it("DELETE removes only the terminated session_state row, stays retryable on DB failure, and GET SSE touches stale state", function()
                 local tok = create_token({
                     label = "delete-state-" .. uuid.v4(),
                     scopes = { "registry.read" },
                     access_mode = "any",
                 })
-                local _, _, runtime, token_session, new_response, request_for =
-                    get_fixture({ session_a, session_b })
+                local digest = hash.sha256(tok.token)
+                local get, cancelled, runtime, token_session, new_response, request_for =
+                    get_fixture({ session_a, session_b }, digest)
                 token_session.token = tok.token
 
                 test.is_true((mcp_tokens.set_active_traits(tok.token, { "trait-keep" })))
+                test.is_true((mcp_tokens.init_session_state(tok.token, session_a)))
+                test.is_true((mcp_tokens.init_session_state(tok.token, session_b)))
                 test.is_true((mcp_tokens.update_session_context(tok.token, session_a, { overlay_branch = "ws/a" })))
                 test.is_true((mcp_tokens.update_session_context(tok.token, session_b, { overlay_branch = "ws/b" })))
 
+                -- Make session_b stale and confirm GET SSE stream attach refreshes its updated_at
+                local stale_ts = time.now():unix() - 7200
+                local db = open_db()
+                local _, upd_err = sql.builder.update("keeper_mcp_session_state")
+                    :set_map({ updated_at = stale_ts })
+                    :where("token = ? AND session_id = ?", digest, session_b)
+                    :run_with(db):exec()
+                db:release()
+                test.is_nil(upd_err, "setup UPDATE to make session_b stale must succeed")
+
+                local sse_res = get(session_b)
+                test.not_nil(sse_res.headers["X-SSE-Relay"])
+                db = open_db()
+                local rows_b, qerr_b = sql.builder.select("updated_at")
+                    :from("keeper_mcp_session_state")
+                    :where("token = ? AND session_id = ?", digest, session_b)
+                    :run_with(db):query()
+                db:release()
+                test.is_nil(qerr_b)
+                test.is_true(tonumber(rows_b[1].updated_at) > stale_ts, "GET SSE attach must refresh stale session_state.updated_at")
+
+                -- If DB cleanup fails during DELETE, return 500 and keep broker alive so DELETE is retryable
+                local saved_delete = mcp_tokens.delete_session_state
+                mcp_tokens.delete_session_state = function() return false, "simulated db outage" end
+                local failed_delete = new_response()
+                mcp_handler_core._terminate_session(request_for(session_a), failed_delete, token_session, runtime)
+                mcp_tokens.delete_session_state = saved_delete
+                test.eq(failed_delete.status, 500)
+                test.eq(#cancelled, 0, "broker must remain live when DB cleanup fails so DELETE can be retried")
+
+                -- Retry DELETE succeeds with 204, cancels broker, and removes only session_a's row
                 local deleted = new_response()
                 mcp_handler_core._terminate_session(request_for(session_a), deleted, token_session, runtime)
                 test.eq(deleted.status, 204)
+                test.eq(#cancelled, 1)
+                test.eq(cancelled[1], "broker-" .. session_a)
 
-                local digest = hash.sha256(tok.token)
-                local db = open_db()
+                -- Late in-flight context write after DELETE must be rejected and cannot resurrect deleted session_a row
+                local ok_late, err_late = mcp_tokens.update_session_context(tok.token, session_a, { overlay_branch = "ws/resurrected" })
+                test.is_false(ok_late)
+                test.eq(err_late, "MCP session not found")
+
+                db = open_db()
                 local rows_a, qerr_a = sql.builder.select("COUNT(*) AS n")
                     :from("keeper_mcp_session_state")
                     :where("token = ? AND session_id = ?", digest, session_a)
@@ -2927,7 +3130,7 @@ local function define_tests()
                     :query()
                 db:release()
                 test.is_nil(qerr_a)
-                test.eq(tonumber(rows_a[1].n), 0, "terminated session_state row must be deleted")
+                test.eq(tonumber(rows_a[1].n), 0, "terminated session_state row must remain deleted even after late write attempt")
 
                 local ctx_b, err_b = mcp_tokens.get_session_context(tok.token, session_b)
                 test.is_nil(err_b)
