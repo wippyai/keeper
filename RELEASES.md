@@ -1,5 +1,23 @@
 # Release Notes
 
+## keeper/keeper 0.5.147
+
+Hub dependency updates now use a single unified `plan -> install` protocol.
+Planning records a deterministic `plan_id` in `install_payload` backed by a
+registry-version-scoped in-memory `plan_cache` (with `expected_version`
+optimistic concurrency enforcement in governance), eliminates duplicate
+native previews and remote catalog calls for unchanged transitive modules, and
+removes the legacy `run_migrations` parameter in favor of `migration_policy`
+(`"up"` or `"none"`). `keeper.hub.api:list_versions` now runs with a 6-worker
+pool to match concurrent update scans.
+
+State orchestration (`keeper.state.service:orchestrator`) now supports live
+`OUTDATED` process upgrades by draining in-flight reconciliation workers and
+handing over waiters and pending responses across upgrades, while
+`registry_watcher` retries transient delivery failures across short bounded
+backoffs instead of dropping registry change notifications during Keeper
+updates.
+
 ## keeper/keeper 0.5.146
 
 Internal errors are logged server-side and HTTP 500 API responses are redacted.
