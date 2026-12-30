@@ -1,5 +1,13 @@
 # Release Notes
 
+## keeper/keeper 0.5.149
+
+The log service stays responsive while many entries arrive, for example during
+a module install. Live updates of the log page go out together, at most once
+per 250 ms and with up to 1000 of the newest entries, as
+`keeper.logs` events with `entries` in place of `entry`. `GET /logger/logs`
+returns the newest entries first when the buffer holds more than asked for.
+
 ## keeper/keeper 0.5.148
 
 Hub dependency installs and batch updates now emit ordered `hub.install.step`
