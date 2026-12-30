@@ -138,16 +138,15 @@ let unsubLogs: (() => void) | null = null
 function setupStream() {
   unsubLogs = instance.on('keeper.logs', (evt: any) => {
     const data = evt?.data || evt
-    const entry = data.entry
-    const counters = data.counters
-    return onLogEvent(entry, counters)
+    return onLogEvents(data.entries ?? [], data.counters)
   })
 }
 
-function onLogEvent(entry?: LogEntry, counters?: LogCounters) {
+// entries arrive oldest first; the list shows the newest on top.
+function onLogEvents(entries: LogEntry[], counters?: LogCounters) {
   if (paused.value) return
-  if (entry) {
-    logs.value = [entry, ...logs.value].slice(0, maxLogs)
+  if (entries.length > 0) {
+    logs.value = [...entries].reverse().concat(logs.value).slice(0, maxLogs)
   }
   if (counters && stats.value) {
     stats.value = { ...stats.value, counters }
