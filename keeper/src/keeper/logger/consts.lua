@@ -24,6 +24,10 @@ local consts = {
 
     DEFAULT_BUFFER_SIZE = 50000,
 
+    -- Live updates go out once per interval with the newest entries, as many as the log page keeps.
+    LIVE_INTERVAL = "250ms",
+    LIVE_BATCH_SIZE = 1000,
+
     ERRORS = {
         INVALID_OPERATION = "Invalid operation",
         INVALID_PARAMS = "Invalid parameters",

@@ -150,8 +150,6 @@ local function handle_get_logs(state, payload, from)
         count = 1000
     end
 
-    logs = take_count(logs, count)
-
     local should_reverse = payload.reverse
     if should_reverse == nil then
         should_reverse = true
@@ -160,6 +158,8 @@ local function handle_get_logs(state, payload, from)
     if should_reverse then
         reverse_array(logs)
     end
+
+    logs = take_count(logs, count)
 
     process.send(from, payload.respond_to or consts.TOPICS.RESPONSE, {
         success = true,
@@ -286,6 +286,7 @@ local function run()
         total_received = 0,
         start_time = time.now():unix_nano(),
         counters = { debug = 0, info = 0, warn = 0, error = 0 },
+        live = create_circular_buffer(consts.LIVE_BATCH_SIZE),
     }
 
     log:info("Initializing logger service")
@@ -302,18 +303,33 @@ local function run()
 
     log:info("Logger service initialized")
 
+    -- Every send ends the batch in which the runtime hands queued entries over, so entries are
+    -- collected and published together.
+    local live_due = nil
+
     while true do
-        local result = channel.select({
+        local cases = {
             inbox:case_receive(),
             log_channel:case_receive(),
-            proc_events:case_receive()
-        })
+            proc_events:case_receive(),
+        }
+        if live_due then
+            table.insert(cases, 1, live_due:case_receive())
+        end
+        local result = channel.select(cases)
 
         if not result.ok then
             break
         end
 
-        if result.channel == log_channel then
+        if live_due and result.channel == live_due then
+            live_due = nil
+            notify.publish(events_consts.TOPICS.LOGS, {
+                entries = buffer_get_all(state.live),
+                counters = state.counters,
+            })
+            state.live = create_circular_buffer(consts.LIVE_BATCH_SIZE)
+        elseif result.channel == log_channel then
             state.total_received = state.total_received + 1
             local evt = result.value
             local flattened = flatten_log_entry(evt)
@@ -326,10 +342,10 @@ local function run()
             elseif lvl >= 2 then state.counters.error = state.counters.error + 1
             end
 
-            notify.publish(events_consts.TOPICS.LOGS, {
-                entry = flattened,
-                counters = state.counters,
-            })
+            buffer_add(state.live, flattened)
+            if not live_due then
+                live_due = time.after(consts.LIVE_INTERVAL)
+            end
         elseif result.channel == inbox then
             local msg = result.value
             local payload = msg:payload():data()
