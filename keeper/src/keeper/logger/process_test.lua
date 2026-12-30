@@ -22,7 +22,45 @@ local function emit_and_wait(token: string, message: string)
     error("log entry never reached the logger buffer: " .. token)
 end
 
+local function emit(message: string, level: integer)
+    local ok, err = events.send("logs", "logs.entry", "keeper.logger.process_test", {
+        entry = { level = level, message = message, logger_name = "keeper.logger.process_test" },
+        fields = {},
+    })
+    test.is_nil(err)
+    test.not_nil(ok)
+end
+
 local function define_tests()
+    describe("logger process under load", function()
+        it("stores a burst of 5000 entries and answers within the time-out of the statistics endpoint", function()
+            local before, before_err = logger_client.get_stats("5s")
+            test.is_nil(before_err)
+            for i = 1, 5000 do emit("burst " .. i, -1) end
+            local received = 0
+            for _ = 1, 20 do
+                local stats, err = logger_client.get_stats("5s")
+                test.is_nil(err)
+                received = stats.total_received - before.total_received
+                if received >= 5000 then break end
+                time.sleep("250ms")
+            end
+            test.is_true(received >= 5000, "received " .. received .. " of 5000 entries")
+        end)
+    end)
+
+    describe("logger process order", function()
+        it("returns the newest entries first when there are more than asked for", function()
+            local token = unique("lforder")
+            for i = 1, 3 do emit_and_wait(token .. "_" .. i, token .. "_" .. i) end
+            local result, err = logger_client.get_logs(2, token, true, "5s")
+            test.is_nil(err)
+            test.eq(#result.logs, 2)
+            test.eq(result.logs[1].message, token .. "_3")
+            test.eq(result.logs[2].message, token .. "_2")
+        end)
+    end)
+
     describe("logger process filter", function()
         local token = unique("lfproc")
 
